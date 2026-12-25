@@ -2,7 +2,7 @@
  {
   "method": "Original solver",
   "limit_seconds": 30,
-  "seconds": 39.32,
+  "seconds": 38.28,
   "error": "Solver timed out before finding a feasible timetable (Solver status: UNKNOWN). Time limit of 30s reached without finding a conflict-free solution. Try allocating more search time or relaxing tight constraints."
  },
  {
@@ -13,16 +13,16 @@
   "double_bookings": 0,
   "wrong_room_or_teacher": 0,
   "institution_rules_broken": 0,
-  "penalty": 462,
-  "student_gaps": 2,
-  "faculty_gaps": 16,
-  "section_balance": 7,
+  "penalty": 455,
+  "student_gaps": 3,
+  "faculty_gaps": 23,
+  "section_balance": 8,
   "faculty_balance": 25,
   "subject_repeats": 0,
-  "campus_switches": 26,
-  "outside_preference": 2,
-  "late_sessions": 6,
-  "seat_waste": 126,
+  "campus_switches": 19,
+  "outside_preference": 1,
+  "late_sessions": 0,
+  "seat_waste": 141,
   "status": "feasible"
  }
 ]

@@ -1,0 +1,11 @@
+instance,run,sessions,method,status,violations,penalty,seconds,first_legal_seconds,iterations,student_gaps,faculty_gaps,section_balance,faculty_balance,subject_repeats,campus_switches,outside_preference,late_sessions,seat_waste,seats_filled_percent,rooms_used
+large,1,898,hybrid,feasible,0,1263,29.94,0.36,693010,26,66,29,40,10,41,5,17,159,81.8,42
+large,1,898,hybrid-no-polish,feasible,0,1330,30.09,0.5,166,15,78,47,61,21,22,4,8,164,81.4,42
+large,2,898,hybrid,feasible,0,1267,30.06,0.5,600459,25,65,23,55,11,49,7,7,131,83.6,42
+large,2,898,hybrid-no-polish,feasible,0,1200,30.07,0.38,152,21,80,35,54,2,44,5,8,124,83.7,42
+large,3,898,hybrid,feasible,0,1254,30.09,0.5,562515,27,49,27,52,16,43,4,7,130,83.0,42
+large,3,898,hybrid-no-polish,feasible,0,1159,30.04,0.65,148,15,73,37,61,7,33,1,7,161,81.2,42
+large,4,898,hybrid,feasible,0,1390,30.04,0.48,560595,23,92,35,44,8,49,2,11,209,78.8,42
+large,4,898,hybrid-no-polish,feasible,0,1366,30.06,0.49,155,18,85,35,64,15,36,6,8,180,79.4,42
+large,5,898,hybrid,feasible,0,1238,30.04,0.38,538703,19,60,29,62,10,51,5,11,124,84.1,42
+large,5,898,hybrid-no-polish,feasible,0,1200,30.02,0.49,147,11,73,40,57,11,40,5,12,129,83.7,42

@@ -1,6 +1,6 @@
 # OptiSched
 
-**Automatic timetables for a whole university: conflict-free in under a second, then improved for as long as you allow.**
+**Automatic timetables for a whole university: conflict-free first, then improved for as long as you allow.**
 
 OptiSched is the B.Tech capstone project of batch ASAC-CP-043 at Alliance University, Bengaluru. It imports the records a college already keeps in Excel, builds a timetable across campuses and departments, checks it independently, and publishes it to faculty and students.
 
@@ -9,7 +9,9 @@ OptiSched is the B.Tech capstone project of batch ASAC-CP-043 at Alliance Univer
 ![OR-Tools](https://img.shields.io/badge/Google%20OR--Tools-CP--SAT-4285F4?style=flat-square)
 ![Database](https://img.shields.io/badge/Database-MySQL%20%7C%20PostgreSQL%20%7C%20SQLite-4169E1?style=flat-square)
 
-<!-- RESULTS -->
+![Median penalty of five methods on four sizes of university](docs/results/penalty.svg)
+
+*Penalty after 30 seconds on two CPU cores, lower is better. Median of five generated universities per size, none of them used for tuning. [How this was measured](docs/EXPERIMENTS.md)*
 
 ## What it does
 

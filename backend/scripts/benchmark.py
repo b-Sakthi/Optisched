@@ -10,7 +10,8 @@ results can be compared pairwise. Every finished timetable is checked by the ind
 validator and scored again from its rows; a difference stops the experiment.
 
 Writes runs.csv (one line per run), history.csv (best result over time), summary.csv,
-sections.csv (each section alone, automatic method) and summary.md.
+sections.csv (each section alone, automatic method) and summary.md. An interrupted
+experiment continues where it stopped when it is started again with the same --out.
 """
 
 from __future__ import annotations
@@ -205,6 +206,22 @@ def write_csv(path: Path, rows: list[dict]) -> None:
         writer.writerows(rows)
 
 
+def read_csv(path: Path) -> list[dict]:
+    """Rows of an earlier, interrupted experiment, with their numbers restored."""
+    def value(text: str):
+        for kind in (int, float):
+            try:
+                return kind(text)
+            except ValueError:
+                pass
+        return text
+
+    if not path.exists():
+        return []
+    with path.open(newline="", encoding="utf-8") as f:
+        return [{k: value(v) for k, v in row.items()} for row in csv.DictReader(f)]
+
+
 def markdown(summary: list[dict], sizes: dict, options, alone: list[dict]) -> str:
     out = [
         f"Machine: {os.cpu_count()} CPU cores, {platform.system()} {platform.machine()}, Python "
@@ -256,7 +273,14 @@ def main() -> None:
     options = parser.parse_args()
     options.out.mkdir(parents=True, exist_ok=True)
 
-    runs, history_rows, histories, sizes = [], [], {}, {}
+    runs, history_rows = (read_csv(options.out / n) for n in ("runs.csv", "history.csv"))
+    finished = {(r["instance"], r["run"], r["method"]) for r in runs}
+    history_rows = [h for h in history_rows if (h["instance"], h["run"], h["method"]) in finished]
+    histories, sizes = defaultdict(list), {}
+    for h in history_rows:
+        histories[(h["instance"], h["run"], h["method"])].append(
+            (h["seconds"], h["violations"], h["penalty"])
+        )
     for instance in options.instances:
         seen = []
         for run in range(1, options.runs + 1):
@@ -266,6 +290,8 @@ def main() -> None:
             seen.append((len(built.sections), len(p.events)))
             extra = list(VARIANTS) if instance in options.parts_on else []
             for method in [*options.methods, *extra]:
+                if (instance, run, method) in finished:
+                    continue
                 row, history = run_one(db, built, method, options.seconds, run)
                 runs.append({"instance": instance, "run": run, "sessions": len(p.events), **row})
                 histories[(instance, run, method)] = history
@@ -275,6 +301,7 @@ def main() -> None:
                 ]
                 print(f"{instance:7} run {run} {method:21} violations={row['violations']} "
                       f"penalty={row['penalty']} first={row['first_legal_seconds']}", flush=True)
+                write_csv(options.out / "history.csv", history_rows)
                 write_csv(options.out / "runs.csv", runs)
             db.close()
         sections = sorted({s for s, _ in seen})
@@ -283,7 +310,6 @@ def main() -> None:
             f"{'/'.join(map(str, sections))} sections, {sessions[0]} to {sessions[-1]} weekly sessions."
         )
     summary = summarise(runs, histories)
-    write_csv(options.out / "history.csv", history_rows)
     write_csv(options.out / "summary.csv", summary)
     alone = [] if options.skip_sections else sections_alone(10)
     write_csv(options.out / "sections.csv", alone)
