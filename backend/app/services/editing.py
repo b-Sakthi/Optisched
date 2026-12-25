@@ -138,6 +138,7 @@ class Editor:
                 "day": day,
                 "start_time": to_clock(start),
                 "end_time": to_clock(end),
+                "first_period_end": to_clock(block[0][1]),
                 "is_current": is_current,
                 "allowed": not reasons,
                 "reasons": self._short(reasons),

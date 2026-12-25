@@ -20,6 +20,7 @@ export default async function FacultyPage() {
       userName={profile.name || "Faculty Member"}
       userEmail={profile.email || ""}
       userRole={profile.role}
+      facultyId={profile.facultyId}
     />
   );
 }

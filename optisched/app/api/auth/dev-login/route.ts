@@ -8,7 +8,17 @@ const KNOWN_USERS: Record<string, string> = {
   "student@optisched.com": "user_3M3WGXvbwwwWsFy9Q1HXzcIyVYH",
 };
 
+/**
+ * Development shortcut that signs in without a password. It must never exist on a real
+ * server, so it needs both a development build and an explicit opt-in.
+ */
+const ENABLED =
+  process.env.NODE_ENV === "development" && process.env.OPTISCHED_DEV_LOGIN === "1";
+
 export async function POST(req: NextRequest) {
+  if (!ENABLED) {
+    return NextResponse.json({ error: "Not found." }, { status: 404 });
+  }
   try {
     const body = await req.json().catch(() => ({}));
     const email = (body.email || "admin@optisched.com").toLowerCase().trim();

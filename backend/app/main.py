@@ -26,6 +26,7 @@ from app.models import (
     Room,
     CourseOffering,
     TimetableConfig,
+    TimetableDraft,
     FacultySubject,
     FacultyAvailability,
     PublishedTimetable,
@@ -2510,6 +2511,15 @@ def load_demo_data(
     `university` is the two-campus workbook with joint classes and electives; `simple` is
     the original set of CSV files.
     """
+    existing = db.query(ClassSection).count()
+    if dataset == "university" and existing:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"The database already has {existing} section(s). The demo university only loads "
+                "into an empty database, so it cannot mix with your records."
+            ),
+        )
     paths = (
         [SAMPLE_DIR / "OptiSched_Demo_Dataset.xlsx"] if dataset == "university"
         else sorted(SAMPLE_DIR.glob("*.csv"))
@@ -2528,6 +2538,28 @@ def load_demo_data(
         "message": "Demo dataset loaded. It is synthetic and safe to delete.",
         "imported": {sheet["key"]: sheet["created"] for sheet in summary["sheets"]},
     }
+
+
+class ClearRequest(BaseModel):
+    confirm: str
+
+
+@admin.post("/api/academic-data/clear")
+def clear_academic_data(body: ClearRequest, db: Session = Depends(get_db)):
+    """Remove all academic records and timetables, for example before importing real data.
+
+    Accounts, scheduling rules and academic terms are kept.
+    """
+    if body.confirm != "DELETE ALL":
+        raise HTTPException(status_code=400, detail='Type "DELETE ALL" to confirm.')
+    removed = {}
+    for model in (
+        PublishedTimetableEntry, PublishedTimetable, TimetableDraft, CourseOffering, FacultySubject,
+        FacultyAvailability, TimetableConfig, ClassSection, Subject, Room, Faculty,
+    ):
+        removed[model.__tablename__] = db.query(model).delete()
+    db.commit()
+    return {"message": "All academic data was removed.", "removed": removed}
 
 
 # -------------------- Routers --------------------

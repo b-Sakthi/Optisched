@@ -17,14 +17,14 @@ from pathlib import Path
 CENTRAL, QUASAR = "Central Campus", "Quasar Campus"
 DEPARTMENTS = [
     # name, code, campus, sections per semester
-    ("CSE", "CS", CENTRAL, 3),
-    ("Cloud Computing", "CC", QUASAR, 2),
-    ("AI & ML", "AM", QUASAR, 2),
-    ("Data Science", "DS", CENTRAL, 2),
-    ("Information Technology", "IT", CENTRAL, 2),
-    ("Cyber Security", "CY", QUASAR, 2),
-    ("Electronics", "EC", CENTRAL, 3),
-    ("Robotics", "RB", QUASAR, 2),
+    ("CSE", "CSE", CENTRAL, 3),
+    ("Cloud Computing", "CLD", QUASAR, 2),
+    ("AI & ML", "AIM", QUASAR, 2),
+    ("Data Science", "DSC", CENTRAL, 2),
+    ("Information Technology", "INT", CENTRAL, 2),
+    ("Cyber Security", "CYB", QUASAR, 2),
+    ("Electronics", "ECE", CENTRAL, 3),
+    ("Robotics", "ROB", QUASAR, 2),
 ]
 SIZES = {"small": 2, "medium": 4, "large": 8}
 SEMESTERS = (3, 5, 7)

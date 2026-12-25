@@ -11,7 +11,7 @@ export async function GET() {
       authenticated: true,
       ...profile,
     });
-  } catch (error) {
+  } catch {
     return NextResponse.json(
       { authenticated: false, error: "Failed to resolve authenticated role" },
       { status: 500 }

@@ -14,7 +14,8 @@ import {
   Layers,
   Copy,
 } from "lucide-react";
-import { useAuth } from "@clerk/nextjs";
+import { useAuth } from "@/lib/auth-client";
+import { fetchWithAuth } from "@/lib/api";
 
 export type TimeSlot = {
   name: string;
@@ -121,7 +122,7 @@ export function TimetableSettings({
   useEffect(() => {
     async function loadConfigurationsList() {
       try {
-        const res = await fetch(`${API_BASE_URL}/api/timetable/configurations`);
+        const res = await fetchWithAuth(`${API_BASE_URL}/api/timetable/configurations`);
         if (res.ok) {
           const list: SemesterConfig[] = await res.json();
           setSavedConfigsList(list.map((c) => c.semester));
@@ -143,7 +144,7 @@ export function TimetableSettings({
       setSuccess("");
 
       try {
-        const res = await fetch(
+        const res = await fetchWithAuth(
           `${API_BASE_URL}/api/timetable/configurations/${selectedSemester}`,
         );
         if (!res.ok) {
@@ -500,7 +501,7 @@ export function TimetableSettings({
         headers["Authorization"] = `Bearer ${token}`;
       }
 
-      const res = await fetch(
+      const res = await fetchWithAuth(
         `${API_BASE_URL}/api/timetable/configurations/${selectedSemester}`,
         {
           method: "PUT",
@@ -561,7 +562,7 @@ export function TimetableSettings({
         headers["Authorization"] = `Bearer ${token}`;
       }
 
-      const res = await fetch(
+      const res = await fetchWithAuth(
         `${API_BASE_URL}/api/timetable/configurations/${selectedSemester}`,
         {
           method: "DELETE",
@@ -576,7 +577,7 @@ export function TimetableSettings({
       setSavedConfigsList((prev) => prev.filter((s) => s !== selectedSemester));
 
       // Re-fetch default
-      const getRes = await fetch(
+      const getRes = await fetchWithAuth(
         `${API_BASE_URL}/api/timetable/configurations/${selectedSemester}`,
       );
       if (getRes.ok) {
@@ -701,7 +702,7 @@ export function TimetableSettings({
           <p className="text-xs font-bold uppercase tracking-wider text-[#9ba0ad]">
             Select Semester to Configure
           </p>
-          <span className="text-[11px] text-[#8e93a0]">
+          <span className="text-[11.5px] text-[#8e93a0]">
             {isConfigured ? (
               <span className="text-emerald-700 font-semibold">● Custom Saved Schedule</span>
             ) : (
@@ -816,7 +817,7 @@ export function TimetableSettings({
               <Sparkles size={14} />
               Auto-calculate Day Slots
             </button>
-            <p className="text-[10px] leading-4 text-[#9a9eaa]">
+            <p className="text-[11.5px] leading-4 text-[#9a9eaa]">
               Automatically recalculates slot start/end times based on day start, duration, and configured breaks.
             </p>
           </div>
@@ -856,7 +857,7 @@ export function TimetableSettings({
                     className="min-w-[120px] flex-1 rounded-lg border border-[#e0e3eb] bg-white px-2.5 py-1.5 outline-none font-semibold text-[#303544]"
                   />
                   <div className="flex items-center gap-1">
-                    <span className="text-[10px] text-[#9195a2]">Start</span>
+                    <span className="text-[11.5px] text-[#9195a2]">Start</span>
                     <input
                       type="time"
                       value={b.start_time}
@@ -865,7 +866,7 @@ export function TimetableSettings({
                     />
                   </div>
                   <div className="flex items-center gap-1">
-                    <span className="text-[10px] text-[#9195a2]">End</span>
+                    <span className="text-[11.5px] text-[#9195a2]">End</span>
                     <input
                       type="time"
                       value={b.end_time}
@@ -937,7 +938,7 @@ export function TimetableSettings({
               >
                 <span
                   className={cn(
-                    "flex h-4 w-4 items-center justify-center rounded-md border text-[10px]",
+                    "flex h-4 w-4 items-center justify-center rounded-md border text-[11.5px]",
                     isEnabled
                       ? "border-[#343956] bg-[#343956] text-white"
                       : "border-[#ccd0dc]",
@@ -965,11 +966,11 @@ export function TimetableSettings({
               )}
             >
               <span>{d.day}</span>
-              <span className="rounded-full bg-[#f0f1f6] px-1.5 py-0.5 text-[10px] text-[#6d7281]">
+              <span className="rounded-full bg-[#f0f1f6] px-1.5 py-0.5 text-[11.5px] text-[#6d7281]">
                 {d.slots.length}p
               </span>
               {d.is_half_day && (
-                <span className="rounded bg-amber-100 px-1 py-0.2 text-[9px] font-semibold text-amber-800">
+                <span className="rounded bg-amber-100 px-1 py-0.2 text-[11.5px] font-semibold text-amber-800">
                   Half
                 </span>
               )}
@@ -1022,7 +1023,7 @@ export function TimetableSettings({
                     placeholder="Period Name"
                   />
                   <div className="flex items-center gap-2">
-                    <span className="text-[10px] text-[#9195a2]">Start</span>
+                    <span className="text-[11.5px] text-[#9195a2]">Start</span>
                     <input
                       type="time"
                       value={slot.start_time}
@@ -1033,7 +1034,7 @@ export function TimetableSettings({
                     />
                   </div>
                   <div className="flex items-center gap-2">
-                    <span className="text-[10px] text-[#9195a2]">End</span>
+                    <span className="text-[11.5px] text-[#9195a2]">End</span>
                     <input
                       type="time"
                       value={slot.end_time}
@@ -1043,7 +1044,7 @@ export function TimetableSettings({
                       className="rounded-lg border border-[#e0e3eb] px-2 py-1 outline-none font-medium"
                     />
                   </div>
-                  <span className="text-[11px] text-[#8e93a0]">
+                  <span className="text-[11.5px] text-[#8e93a0]">
                     ({toMinutes(slot.end_time) - toMinutes(slot.start_time)} mins)
                   </span>
 

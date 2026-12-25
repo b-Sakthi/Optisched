@@ -7,6 +7,71 @@ export { validatePassword, MIN_PASSWORD_LENGTH };
 export const API_BASE_URL =
   process.env.NEXT_PUBLIC_OPTISCHED_API_URL ?? "http://127.0.0.1:8000";
 
+let tokenProvider: (() => Promise<string | null>) | null = null;
+
+/** Set once by AuthProvider, so every request carries the session of the signed-in user. */
+export function setTokenProvider(provider: () => Promise<string | null>) {
+  tokenProvider = provider;
+}
+
+/** Turns an API error into one sentence a person can act on. */
+export async function errorMessage(response: Response, fallback: string): Promise<string> {
+  const body = await response.json().catch(() => null);
+  const detail = body?.detail;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail) && detail.length > 0) {
+    return detail
+      .map((d: { loc?: (string | number)[]; msg?: string }) => {
+        const field = d.loc?.filter((l) => typeof l === "string" && l !== "body").join(" ");
+        return `${field ? `${field.replaceAll("_", " ")}: ` : ""}${d.msg ?? "invalid value"}`;
+      })
+      .join(". ");
+  }
+  if (response.status === 401) return "Your session has ended. Sign in again.";
+  if (response.status === 403) return "You do not have permission to do this.";
+  return fallback;
+}
+
+/** JSON request to the OptiSched API. Throws an Error with a readable message. */
+export async function api<T>(
+  path: string,
+  { method = "GET", body, signal }: { method?: string; body?: unknown; signal?: AbortSignal } = {},
+): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetchWithAuth(`${API_BASE_URL}${path}`, {
+      method,
+      signal,
+      headers: body instanceof FormData || body === undefined ? {} : { "Content-Type": "application/json" },
+      body: body instanceof FormData ? body : body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") throw error;
+    throw new Error("The OptiSched server is not reachable. Check your connection and try again.");
+  }
+  if (!response.ok) {
+    throw new Error(await errorMessage(response, `The request failed (${response.status}).`));
+  }
+  return response.json();
+}
+
+/** Downloads a file that needs the session token. */
+export async function downloadFile(path: string, fallbackName: string, body?: unknown) {
+  const response = await fetchWithAuth(`${API_BASE_URL}${path}`, {
+    method: body === undefined ? "GET" : "POST",
+    headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!response.ok) throw new Error(await errorMessage(response, "The download failed."));
+  const name = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") ?? "")?.[1];
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name ?? fallbackName;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
 export function toUiEntry(entry: ApiScheduleEntry): ScheduleEntry {
   return {
     day: entry.day,
@@ -35,9 +100,10 @@ export async function fetchWithAuth(
     headers.set("Accept", "application/json");
   }
 
-  if (getToken) {
+  const provider = getToken ?? tokenProvider;
+  if (provider) {
     try {
-      const token = await getToken();
+      const token = await provider();
       if (token) {
         headers.set("Authorization", `Bearer ${token}`);
       }
@@ -71,7 +137,7 @@ export async function loginUser(email: string, password: string): Promise<AuthLo
 }
 
 export async function fetchUsers(): Promise<User[]> {
-  const res = await fetch(`${API_BASE_URL}/api/users`);
+  const res = await fetchWithAuth(`${API_BASE_URL}/api/users`);
   if (!res.ok) {
     throw new Error("Failed to fetch users");
   }
@@ -79,7 +145,7 @@ export async function fetchUsers(): Promise<User[]> {
 }
 
 export async function fetchUserById(userId: string): Promise<User> {
-  const res = await fetch(`${API_BASE_URL}/api/users/${userId}`);
+  const res = await fetchWithAuth(`${API_BASE_URL}/api/users/${userId}`);
   if (!res.ok) {
     throw new Error(`Failed to fetch user with ID ${userId}`);
   }
@@ -98,7 +164,7 @@ export async function createUser(data: {
     throw new Error(check.error || `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
   }
 
-  const res = await fetch(`${API_BASE_URL}/api/users`, {
+  const res = await fetchWithAuth(`${API_BASE_URL}/api/users`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
@@ -127,7 +193,7 @@ export async function updateUser(
     }
   }
 
-  const res = await fetch(`${API_BASE_URL}/api/users/${userId}`, {
+  const res = await fetchWithAuth(`${API_BASE_URL}/api/users/${userId}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
@@ -140,7 +206,7 @@ export async function updateUser(
 }
 
 export async function deleteUser(userId: string): Promise<{ status: string; message: string }> {
-  const res = await fetch(`${API_BASE_URL}/api/users/${userId}`, {
+  const res = await fetchWithAuth(`${API_BASE_URL}/api/users/${userId}`, {
     method: "DELETE",
   });
   if (!res.ok) {
@@ -151,7 +217,7 @@ export async function deleteUser(userId: string): Promise<{ status: string; mess
 }
 
 export async function fetchSystemStatus(): Promise<SystemStatus> {
-  const res = await fetch(`${API_BASE_URL}/api/admin/system/status`);
+  const res = await fetchWithAuth(`${API_BASE_URL}/api/admin/system/status`);
   if (!res.ok) {
     throw new Error("Failed to fetch system monitoring status");
   }

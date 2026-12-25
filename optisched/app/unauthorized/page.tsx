@@ -44,7 +44,7 @@ export default async function UnauthorizedPage({
           </div>
         )}
 
-        <p className="mt-3 text-[11px] leading-relaxed text-slate-500">
+        <p className="mt-3 text-[11.5px] leading-relaxed text-slate-500">
           OptiSched strictly enforces role-based access control based on verified
           institutional credentials. Please contact the university administrator to request role reassignment.
         </p>

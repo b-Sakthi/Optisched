@@ -1,5 +1,4 @@
 @import "tailwindcss";
-@import "shadcn/tailwind.css";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -36,6 +35,10 @@
   --color-popover: var(--popover);
   --color-card-foreground: var(--card-foreground);
   --color-card: var(--card);
+
+  /* One step larger than Tailwind's default, so dense tables stay readable */
+  --text-xs: 0.8125rem;
+  --text-xs--line-height: 1.125rem;
 
   --radius-sm: 4px;
   --radius-md: 6px;
@@ -219,4 +222,48 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Printing: only the timetable, on one landscape page */
+@media print {
+  @page {
+    size: A4 landscape;
+    margin: 10mm;
+  }
+  body * {
+    visibility: hidden;
+  }
+  .print-area,
+  .print-area * {
+    visibility: visible;
+  }
+  .print-area {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    border: 0 !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+  }
+  .print-area table {
+    min-width: 0 !important;
+    width: 100%;
+    font-size: 9pt;
+  }
+  .no-print {
+    display: none !important;
+  }
+  * {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

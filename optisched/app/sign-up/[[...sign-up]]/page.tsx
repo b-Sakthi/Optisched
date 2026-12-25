@@ -1,9 +1,12 @@
 import { Suspense } from "react";
 import { SignUp } from "@clerk/nextjs";
+import { redirect } from "next/navigation";
+import { AUTH_MODE } from "@/lib/auth-mode";
 import Link from "next/link";
 import { CalendarDays } from "lucide-react";
 
 export default function SignUpPage() {
+  if (AUTH_MODE === "local") redirect("/sign-in");
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 p-4">
       <div className="mb-6 flex items-center gap-2">

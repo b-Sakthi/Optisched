@@ -123,6 +123,14 @@ class ImportTests(DatabaseTest):
         self.assertEqual(self.upload([("t.xlsx", template.content)]).json()["error_count"], 0)
         demo = self.client.post("/api/academic-data/load-demo-data").json()
         self.assertEqual(demo["imported"]["sections"], 27)
+        again = self.client.post("/api/academic-data/load-demo-data")
+        self.assertEqual(again.status_code, 409)  # never mixes with existing records
+
+    def test_clearing_needs_the_exact_phrase(self):
+        self.client.post("/api/academic-data/load-demo-data")
+        self.assertEqual(self.client.post("/api/academic-data/clear", json={"confirm": "yes"}).status_code, 400)
+        self.assertEqual(self.client.post("/api/academic-data/clear", json={"confirm": "DELETE ALL"}).status_code, 200)
+        self.assertEqual(self.db.query(ClassSection).count(), 0)
 
     def test_only_administrators_import(self):
         self.sign_in("faculty")

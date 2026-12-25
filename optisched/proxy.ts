@@ -1,6 +1,10 @@
 import { clerkMiddleware } from "@clerk/nextjs/server";
+import { NextResponse } from "next/server";
+import { AUTH_MODE } from "./lib/auth-mode";
 
-export default clerkMiddleware();
+const proxy = AUTH_MODE === "clerk" ? clerkMiddleware() : () => NextResponse.next();
+
+export default proxy;
 
 export const config = {
   matcher: [

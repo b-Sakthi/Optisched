@@ -16,6 +16,11 @@ export type ApiScheduleEntry = {
   room_name: string;
   room_type: string;
   occurrence: number;
+  campus?: string | null;
+  building?: string | null;
+  combined_group?: string | null;
+  elective_basket?: string | null;
+  session_key?: string | null;
 };
 
 export type ValidationReport = {
@@ -25,13 +30,112 @@ export type ValidationReport = {
   room_clashes: number;
   section_clashes: number;
   eligibility_violations: number;
+  rule_violations?: number;
   details: {
     faculty_clashes: string[];
     room_clashes: string[];
     section_clashes: string[];
     eligibility_violations: string[];
+    rule_violations?: string[];
   };
   verified: boolean;
+  curriculum_gaps?: string[];
+};
+
+export type ConstraintCount = { key: string; label: string; count: number };
+
+export type Quality = {
+  hard_violations: number;
+  soft_penalty: number;
+  hard?: ConstraintCount[];
+  soft: ConstraintCount[];
+  seat_use_percent: number | null;
+  rooms_used: number;
+  rooms_available: number;
+};
+
+/** A generated timetable, as returned by a job or stored as a draft. */
+export type TimetableDocument = GenerateResponse & {
+  draft_id?: number;
+  title?: string;
+  algorithm?: string;
+  algorithm_name?: string;
+  quality?: Quality;
+  class_id?: number | null;
+  department?: string | null;
+  semester?: number | null;
+  edited?: boolean;
+};
+
+export type Job<Result = TimetableDocument> = {
+  id: string;
+  kind: "generate" | "compare";
+  status: "queued" | "running" | "done" | "failed";
+  phase: string;
+  elapsed_seconds: number;
+  budget_seconds: number;
+  hard_violations: number | null;
+  soft_penalty: number | null;
+  history: [number, number, number][];
+  result: Result | null;
+  error: string | null;
+};
+
+export type DraftSummary = {
+  id: number;
+  title: string;
+  updated_at: string;
+  sections: number;
+  sessions: number;
+  soft_penalty: number | null;
+  algorithm_name: string | null;
+  is_valid: boolean | null;
+};
+
+export type MoveOption = {
+  day: string;
+  start_time: string;
+  end_time: string;
+  first_period_end: string;
+  is_current: boolean;
+  allowed: boolean;
+  reasons: string[];
+  rooms: string[];
+};
+
+export type MoveOptions = {
+  session_key: string;
+  subject_code: string;
+  subject_name: string;
+  sections: string[];
+  faculty: string[];
+  periods: number;
+  options: MoveOption[];
+  rooms: { id: number; name: string; capacity: number; campus: string | null; is_current: boolean }[];
+};
+
+export type AlgorithmInfo = {
+  key: string;
+  name: string;
+  kind: "proposed" | "exact" | "baseline";
+  description: string;
+};
+
+export type LiveTimetable = {
+  status: "success" | "not_published";
+  schedule: ApiScheduleEntry[];
+  version: number | null;
+  title: string | null;
+  published_at: string | null;
+};
+
+export type Term = {
+  id: number;
+  name: string;
+  start_date: string;
+  end_date: string;
+  holidays: string[];
+  is_current: boolean;
 };
 
 export type GenerateResponse = {
@@ -76,7 +180,8 @@ export type Section = {
   department: string;
   academic_year: number;
   semester: number;
-  student_count?: number;
+  student_count?: number | null;
+  campus?: string | null;
   is_active: boolean;
   offerings_count?: number;
 };
@@ -96,6 +201,7 @@ export type Room = {
   room_type: "classroom" | "lab" | "lecture_hall" | string;
   capacity: number;
   building?: string | null;
+  campus?: string | null;
   is_active: boolean;
 };
 
@@ -112,6 +218,10 @@ export type CourseOffering = {
   faculty_name?: string;
   weekly_periods: number;
   requires_lab: boolean;
+  session_length?: number | null;
+  combined_group?: string | null;
+  elective_basket?: string | null;
+  expected_students?: number | null;
 };
 
 export type FacultyMember = {
@@ -122,6 +232,8 @@ export type FacultyMember = {
   department: string;
   is_active: boolean;
   weekly_workload: number;
+  max_periods_per_day?: number | null;
+  max_periods_per_week?: number | null;
   qualifications: {
     subject_id: number;
     code: string;
@@ -249,6 +361,10 @@ export type PublishedTimetable = {
   weekly_sessions_scheduled: number;
   is_active: boolean;
   published_by?: string | null;
+  algorithm?: string | null;
+  quality?: Quality | null;
+  effective_from?: string | null;
+  effective_to?: string | null;
   created_at: string;
   schedule?: ApiScheduleEntry[];
 };
