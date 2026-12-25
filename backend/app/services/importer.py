@@ -96,6 +96,9 @@ SHEETS: list[Sheet] = [
     ], ("classrooms", "venues", "room_list")),
     Sheet("requirements", "Requirements", "What each section studies, with whom, and how often.", [
         C("section", "Section", True, "As in Sections", ("class", "class_id", "class_name", "section_name", "batch"), "CSE-5A"),
+        C("department", "Department", False, "Only if section names repeat, such as A and B",
+          ("dept", "branch", "programme", "program"), ""),
+        C("semester", "Semester", False, "Only if section names repeat", ("sem",), ""),
         C("subject", "Subject code", True, "As in Subjects",
           ("subject_id", "subject_code", "course_code", "code", "course"), "CS501"),
         C("faculty", "Faculty ID", True, "As in Faculty (ID, email or full name)",
@@ -373,15 +376,24 @@ class Importer:
                 changed = True
         return existing, "updated" if changed else "unchanged"
 
-    def find_section(self, value, errors):
+    def find_section(self, value, errors, department="", semester=""):
         name = text(value).lower()
         if name in self.section_alias:
             return self.section_alias[name]
-        matches = [s for s in self.sections if s.name.lower() == name]
+        pool = [
+            s for s in self.sections
+            if (not text(department) or s.department.lower() == text(department).lower())
+            and (not text(semester) or str(s.semester) == text(semester))
+        ]
+        matches = [s for s in pool if s.name.lower() == name]
+        if not matches and len(name) == 1 and text(department):  # "A" of CSE, semester 5
+            matches = [s for s in pool if s.name.lower().endswith(name)]
         if len(matches) == 1:
             return matches[0]
         if len(matches) > 1:
-            errors.append(f"Section '{text(value)}' exists in several departments. Use a unique name")
+            errors.append(
+                f"Section '{text(value)}' matches several sections. Add Department and Semester columns"
+            )
         else:
             errors.append(f"Section '{text(value)}' is not in the Sections list" if name else "Section is missing")
         return None
@@ -496,7 +508,7 @@ class Importer:
 
     def _requirements(self, v, errors, seen, number):
         self.db.flush()
-        section = self.find_section(v.get("section"), errors)
+        section = self.find_section(v.get("section"), errors, v.get("department"), v.get("semester"))
         subject = self.find_subject(v.get("subject"), errors)
         faculty = self.find_faculty(v.get("faculty"), errors)
         length = whole(v.get("session_length"), "Periods per session", 1, 6, errors)

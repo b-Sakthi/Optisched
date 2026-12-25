@@ -1,3 +1,4 @@
+import logging
 import os
 import ssl
 from pathlib import Path
@@ -14,6 +15,7 @@ def set_sqlite_pragma(dbapi_connection, connection_record):
     if type(dbapi_connection).__module__ in ("sqlite3", "_sqlite3"):
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.execute("PRAGMA busy_timeout=5000")
         cursor.close()
 
 # Only load backend/.env if not executing in test mode
@@ -40,17 +42,21 @@ if os.getenv("TESTING") == "1":
         )
 
 if not DATABASE_URL:
-    raise RuntimeError("DATABASE_URL is missing from backend/.env")
+    # First run without any configuration: use a local file so the app simply works.
+    DATABASE_URL = f"sqlite:///{(Path(__file__).resolve().parents[2] / 'local_demo.db').as_posix()}"
+    logging.getLogger("optisched").warning(
+        "DATABASE_URL is not set. Using the local SQLite file backend/local_demo.db."
+    )
 
 split_url = urlsplit(DATABASE_URL)
 scheme = split_url.scheme
 
 if scheme.startswith("sqlite"):
-    # Isolated SQLite database configuration for testing
+    # SQLite: a file for local use, or in memory for the tests
     connect_args = {"check_same_thread": False}
     engine_kwargs = {"connect_args": connect_args}
-    if ":memory:" in DATABASE_URL or scheme == "sqlite":
-        engine_kwargs["poolclass"] = StaticPool
+    if ":memory:" in DATABASE_URL:
+        engine_kwargs["poolclass"] = StaticPool  # one shared connection keeps the data alive
     engine = create_engine(DATABASE_URL, **engine_kwargs)
 elif scheme in ("postgresql", "postgres", "postgresql+pg8000"):
     # Adapt the driver scheme to postgresql+pg8000
@@ -82,9 +88,14 @@ elif scheme in ("postgresql", "postgres", "postgresql+pg8000"):
         connect_args["ssl_context"] = ssl.create_default_context()
 
     engine = create_engine(clean_url, connect_args=connect_args, pool_pre_ping=True)
+elif scheme in ("mysql", "mysql+pymysql", "mariadb", "mariadb+pymysql"):
+    family = scheme.split("+")[0]
+    engine = create_engine(
+        urlunsplit((f"{family}+pymysql", *split_url[1:])), pool_pre_ping=True, pool_recycle=1800
+    )
 else:
     raise RuntimeError(
-        "DATABASE_URL must start with postgresql+pg8000://, postgresql://, postgres://, or sqlite://"
+        "DATABASE_URL must start with postgresql://, mysql:// or sqlite://"
     )
 
 

@@ -45,6 +45,8 @@ SOFT_NAMES = {
 
 # One item on a person's day: (start, end, campuses, tag, periods)
 # `campuses` is a tuple because a section in an elective basket may be split across rooms.
+# If those rooms are on different campuses, some students would have to travel to reach any
+# neighbouring class, so such a session needs the travel gap on both sides.
 
 
 def day_terms(problem: Problem, person_id: int, day: int, items: list[tuple]) -> dict[str, int]:
@@ -60,13 +62,13 @@ def day_terms(problem: Problem, person_id: int, day: int, items: list[tuple]) ->
 
     overlap = travel = 0
     for i in range(n):
-        start_i, end_i, campus_i = items[i][0], items[i][1], items[i][2]
+        end_i, campus_i = items[i][1], items[i][2]
         for j in range(i + 1, n):
             start_j = items[j][0]
             if start_j < end_i:
                 overlap += 1
             elif rules.campus_travel_minutes and start_j - end_i < rules.campus_travel_minutes:
-                if campus_i != items[j][2]:
+                if len({*campus_i, *items[j][2]}) > 1:
                     travel += 1
             else:
                 break
@@ -108,15 +110,15 @@ def day_terms(problem: Problem, person_id: int, day: int, items: list[tuple]) ->
         if idle:
             terms["faculty_gaps" if is_faculty else "student_gaps"] = idle
 
-        campuses = {c for item in items for c in item[2]}
-        if len(campuses) > 1:
-            terms["campus_switches"] = len(campuses) - 1
-
         if not is_faculty:
             tags = [item[3] for item in items if item[3] >= 0]
             repeats = len(tags) - len(set(tags))
             if repeats:
                 terms["subject_repeats"] = repeats
+
+    campuses = {c for item in items for c in item[2]}
+    if len(campuses) > 1:
+        terms["campus_switches"] = len(campuses) - 1
 
     if n_periods > person.daily_target:
         terms["faculty_balance" if is_faculty else "section_balance"] = (

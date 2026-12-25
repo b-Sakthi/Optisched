@@ -169,7 +169,6 @@ class Problem:
 
     def finalise(self) -> "Problem":
         """Fill in everything that can be derived from the inputs."""
-        rules = self.rules
         for person in self.persons:
             person.weekly_periods = 0
         for group in self.groups:

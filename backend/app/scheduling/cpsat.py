@@ -20,7 +20,7 @@ from collections import defaultdict
 
 from ortools.sat.python import cp_model
 
-from app.scheduling.evaluate import fixed_items
+from app.scheduling.evaluate import evaluate, fixed_items
 from app.scheduling.problem import Assignment, Problem
 
 WORKERS = min(8, os.cpu_count() or 1)
@@ -419,6 +419,9 @@ def solve_exact(problem: Problem, seconds: float, seed: int = 0, on_progress=Non
         return None, name, None, callback.history
     found = model.extract(solver)
     assignment = [found.get(e) for e in range(len(problem.events))]
+    # Before optimality the solver's own objective can be loose, so record the real score.
+    soft = evaluate(problem, assignment)["soft_penalty"]
+    callback.history.append((time.perf_counter() - started, 0, soft))
     return assignment, name, solver.BestObjectiveBound(), callback.history
 
 

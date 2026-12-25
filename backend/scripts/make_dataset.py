@@ -125,7 +125,7 @@ def make(size: str = "medium", seed: int = 7, room_slack: float = 1.35) -> dict[
 
     # The same subject under a different code in each department, taught jointly
     pairs = list(zip(departments[::2], departments[1::2]))
-    for (dept_a, code_a, campus_a, _), (dept_b, code_b, campus_b, _) in pairs:
+    for (dept_a, code_a, _, _), (dept_b, code_b, _, _) in pairs:
         for i in range(2):
             who = teacher("Sciences", "SC", 2)
             for department, code, number in ((dept_a, code_a, 306), (dept_b, code_b, 406)):

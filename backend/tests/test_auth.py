@@ -92,20 +92,30 @@ class TestAuthSecurity(unittest.TestCase):
         Base.metadata.drop_all(bind=engine)
         app.dependency_overrides.clear()
 
+    def sign_in_as(self, role):
+        app.dependency_overrides[get_current_user] = lambda: {
+            "user_id": f"{role}_user_01", "session_id": f"sess_{role}", "role": role,
+            "payload": {"sub": f"{role}_user_01", "role": role},
+        }
+
     # -------------------- Baseline Authentication Tests --------------------
-    def test_public_endpoints_allowed_without_token(self):
-        """Verify intentionally public read-only endpoints are accessible without auth."""
-        r_health = self.client.get("/api/health")
-        self.assertEqual(r_health.status_code, 200)
+    def test_only_health_and_sign_in_are_public(self):
+        """Academic records and staff contact details need a signed-in user."""
+        for path in ("/api/health", "/api/auth/password-policy", "/api/auth/mode"):
+            self.assertEqual(self.client.get(path).status_code, 200, path)
+        for path in ("/api/sections", "/api/faculty", "/api/rooms", "/api/users",
+                     "/api/timetable/configurations", "/api/timetable/published",
+                     "/api/admin/system/status", "/api/reports/free-faculty"):
+            self.assertEqual(self.client.get(path).status_code, 401, path)
 
-        r_sections = self.client.get("/api/sections")
-        self.assertEqual(r_sections.status_code, 200)
-
-        r_configs = self.client.get("/api/timetable/configurations")
-        self.assertEqual(r_configs.status_code, 200)
-
-        r_faculty = self.client.get("/api/faculty")
-        self.assertEqual(r_faculty.status_code, 200)
+    def test_signed_in_roles_can_read_but_not_manage_accounts(self):
+        for role in ("student", "faculty"):
+            self.sign_in_as(role)
+            self.assertEqual(self.client.get("/api/sections").status_code, 200)
+            self.assertEqual(self.client.get("/api/users").status_code, 403)
+            created = self.client.post("/api/users", json={
+                "email": "intruder@example.com", "password": "LongEnough1!", "role": "admin"})
+            self.assertEqual(created.status_code, 403)
 
     def test_protected_endpoints_reject_missing_token(self):
         """Verify mutating and protected endpoints return 401 when Authorization header is absent."""
@@ -284,37 +294,16 @@ class TestAuthSecurity(unittest.TestCase):
         self.assertEqual(r_del.status_code, 403)
         self.assertIn("Forbidden", r_del.json()["detail"])
 
-    def test_faculty_and_student_roles_permitted_to_generate_timetable(self):
-        """Verify all valid authenticated roles (admin, faculty, student) can access timetable generation."""
-        # 1. Faculty generation
-        app.dependency_overrides[get_current_user] = lambda: {
-            "user_id": "faculty_user_01",
-            "session_id": "sess_fac",
-            "role": "faculty",
-            "payload": {"sub": "faculty_user_01", "role": "faculty"},
-        }
-        r_fac = self.client.post(
-            "/api/timetable/generate",
-            json={"scope": "section", "class_id": self.section_id},
-            headers={"Authorization": "Bearer faculty_token"},
-        )
-        self.assertEqual(r_fac.status_code, 200)
-        self.assertIn(r_fac.json()["solver_status"], ["optimal", "feasible"])
-
-        # 2. Student generation
-        app.dependency_overrides[get_current_user] = lambda: {
-            "user_id": "student_user_01",
-            "session_id": "sess_stu",
-            "role": "student",
-            "payload": {"sub": "student_user_01", "role": "student"},
-        }
-        r_stu = self.client.post(
-            "/api/timetable/generate",
-            json={"scope": "section", "class_id": self.section_id},
-            headers={"Authorization": "Bearer student_token"},
-        )
-        self.assertEqual(r_stu.status_code, 200)
-        self.assertIn(r_stu.json()["solver_status"], ["optimal", "feasible"])
+    def test_only_administrators_generate_timetables(self):
+        """Generation is an administrative action; other portals read published timetables."""
+        body = {"scope": "section", "class_id": self.section_id}
+        for role in ("faculty", "student"):
+            self.sign_in_as(role)
+            self.assertEqual(self.client.post("/api/timetable/generate", json=body).status_code, 403)
+        self.sign_in_as("admin")
+        response = self.client.post("/api/timetable/generate", json=body)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(response.json()["solver_status"], ["optimal", "feasible"])
 
     def test_unrecognized_role_denied_on_role_guarded_endpoints(self):
         """Verify unrecognized or arbitrary role claims fail closed with 403."""
@@ -349,11 +338,14 @@ class TestAuthSecurity(unittest.TestCase):
         self.assertEqual(extract_role_from_payload({"publicMetadata": {"role": "admin"}}), "admin")
         self.assertEqual(extract_role_from_payload({"org_role": "admin"}), "admin")
 
-        # Email fallback heuristics
-        self.assertEqual(extract_role_from_payload({"email": "admin@university.edu"}), "admin")
-        self.assertEqual(extract_role_from_payload({"email": "dean+admin@optisched.edu"}), "admin")
-        self.assertEqual(extract_role_from_payload({"email": "faculty.member@university.edu"}), "faculty")
-        self.assertEqual(extract_role_from_payload({"email": "prof.smith@optisched.edu"}), "faculty")
+        # Known addresses: the configured administrator and the faculty register
+        self.assertEqual(extract_role_from_payload({"email": "admin@optisched.com"}), "admin")
+        self.assertEqual(extract_role_from_payload({"email": "test.scientist@optisched.edu"}), "faculty")
+
+        # Addresses that only look official give no privileges: anyone could register them
+        for email in ("admin@university.edu", "dean+admin@optisched.edu", "x+admin@gmail.com",
+                      "faculty.member@gmail.com", "prof.smith@gmail.com"):
+            self.assertEqual(extract_role_from_payload({"email": email}), "student", email)
         self.assertEqual(extract_role_from_payload({"email": "student123@university.edu"}), "student")
 
         # Fail-closed default for empty or malicious role
@@ -539,6 +531,7 @@ class TestAuthSecurity(unittest.TestCase):
 
     def test_user_creation_and_retrieval_api(self):
         """Verify User CRUD endpoints: creating admin/faculty/student assigns 26-char ULID."""
+        self.sign_in_as("admin")
         from app.core.ulid import is_valid_ulid
 
         test_roles = [
@@ -579,6 +572,7 @@ class TestAuthSecurity(unittest.TestCase):
 
     def test_password_policy_minimum_8_characters_enforced(self):
         """Verify strict 8-character password policy on schema, hashing, registration, and login."""
+        self.sign_in_as("admin")
         from app.core.security import validate_password_policy, hash_password, MIN_PASSWORD_LENGTH
 
         self.assertEqual(MIN_PASSWORD_LENGTH, 8)
@@ -617,6 +611,7 @@ class TestAuthSecurity(unittest.TestCase):
 
     def test_user_update_delete_and_system_monitoring(self):
         """Verify User update/delete endpoints and Admin system monitoring analytics."""
+        self.sign_in_as("admin")
         # 1. Create a user
         res_create = self.client.post(
             "/api/users",

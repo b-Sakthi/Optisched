@@ -1,17 +1,23 @@
+import logging
 import os
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import csv
 import io
 import re
+from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException, Depends
+from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field
 
-from app.db.session import Base, engine, check_database_connection, SessionLocal
+from app.api import reports, session, timetables
+from app.api.deps import get_db
+from app.db.migrate import upgrade
+from app.db.session import Base, engine, check_database_connection
 from app.models import (
     User,
     Faculty,
@@ -25,19 +31,16 @@ from app.models import (
     PublishedTimetable,
     PublishedTimetableEntry,
 )
-from app.core.auth import get_current_user, require_admin, require_authenticated
+from app.core.auth import get_current_user, require_admin
 from app.core.security import (
-    verify_password,
     hash_password,
     MIN_PASSWORD_LENGTH,
     validate_password_policy,
 )
-from app.core.ulid import generate_ulid, is_valid_ulid
+from app.core.ulid import generate_ulid
 from app.schemas.timetable import (
     VALID_DAYS,
     TimetableConfigSave,
-    TimetableGenerateRequest,
-    TimetablePublishRequest,
 )
 from app.services.grid import (
     DEFAULT_BREAKS,
@@ -46,8 +49,12 @@ from app.services.grid import (
     flatten_and_validate_days as _flatten_and_validate_days,
     to_minutes as _to_minutes,
 )
-from app.services.timetable_service import check_schedule, generate
+from app.services.importer import import_files
+from app.services.published import chronological, effective_entries, entry_to_dict
 from app.schemas.user import UserCreate, UserUpdate, UserResponse
+
+
+log = logging.getLogger("optisched")
 
 
 # -------------------- Request Schemas --------------------
@@ -56,6 +63,8 @@ class FacultyCreate(BaseModel):
     name: str
     email: EmailStr
     department: str
+    max_periods_per_day: int | None = Field(default=None, ge=1, le=12)
+    max_periods_per_week: int | None = Field(default=None, ge=1, le=60)
     is_active: bool = True
 
 
@@ -64,6 +73,8 @@ class FacultyUpdate(BaseModel):
     name: str | None = None
     email: EmailStr | None = None
     department: str | None = None
+    max_periods_per_day: int | None = Field(default=None, ge=1, le=12)
+    max_periods_per_week: int | None = Field(default=None, ge=1, le=60)
     is_active: bool | None = None
 
 
@@ -73,6 +84,7 @@ class SectionCreate(BaseModel):
     academic_year: int = Field(ge=1, le=4)
     semester: int = Field(ge=1, le=8)
     student_count: int | None = Field(default=None, ge=1, le=500)
+    campus: str | None = Field(default=None, max_length=80)
     is_active: bool = True
 
 
@@ -82,6 +94,7 @@ class SectionUpdate(BaseModel):
     academic_year: int | None = Field(default=None, ge=1, le=4)
     semester: int | None = Field(default=None, ge=1, le=8)
     student_count: int | None = Field(default=None, ge=1, le=500)
+    campus: str | None = Field(default=None, max_length=80)
     is_active: bool | None = None
 
 
@@ -102,6 +115,7 @@ class RoomCreate(BaseModel):
     room_type: str
     capacity: int = Field(gt=0)
     building: str | None = None
+    campus: str | None = Field(default=None, max_length=80)
     is_active: bool = True
 
 
@@ -110,6 +124,7 @@ class RoomUpdate(BaseModel):
     room_type: str | None = None
     capacity: int | None = Field(default=None, gt=0)
     building: str | None = None
+    campus: str | None = Field(default=None, max_length=80)
     is_active: bool | None = None
 
 
@@ -119,6 +134,10 @@ class CourseOfferingCreate(BaseModel):
     faculty_id: int
     weekly_periods: int = Field(ge=1, le=35)
     requires_lab: bool = False
+    session_length: int | None = Field(default=None, ge=1, le=6)
+    combined_group: str | None = Field(default=None, max_length=60)
+    elective_basket: str | None = Field(default=None, max_length=60)
+    expected_students: int | None = Field(default=None, ge=1, le=1000)
 
 
 class CourseOfferingUpdate(BaseModel):
@@ -127,6 +146,10 @@ class CourseOfferingUpdate(BaseModel):
     faculty_id: int | None = None
     weekly_periods: int | None = Field(default=None, ge=1, le=35)
     requires_lab: bool | None = None
+    session_length: int | None = Field(default=None, ge=1, le=6)
+    combined_group: str | None = Field(default=None, max_length=60)
+    elective_basket: str | None = Field(default=None, max_length=60)
+    expected_students: int | None = Field(default=None, ge=1, le=1000)
 
 
 class FacultySubjectCreate(BaseModel):
@@ -157,55 +180,75 @@ class CsvImportRequest(BaseModel):
     preview_only: bool = True
 
 
-class LoginRequest(BaseModel):
-    email: EmailStr
-    password: str = Field(
-        min_length=MIN_PASSWORD_LENGTH,
-        description=f"User password (minimum {MIN_PASSWORD_LENGTH} characters)",
-    )
+def apply_optional(record, data: BaseModel, *names: str) -> None:
+    """Copy optional fields that were sent, so an explicit empty value clears the field."""
+    for name in names:
+        if name in data.model_fields_set:
+            value = getattr(data, name)
+            setattr(record, name, value.strip() or None if isinstance(value, str) else value)
 
-    @field_validator("password")
-    @classmethod
-    def validate_password_min_length(cls, v: str) -> str:
-        validate_password_policy(v)
-        return v
+
+def refuse_if_published(db: Session, column, record_id: int, what: str) -> None:
+    """Keep the history readable: anything used in a published timetable stays on record."""
+    if db.query(PublishedTimetableEntry).filter(column == record_id).first():
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"{what} appears in a published timetable, so it cannot be deleted. "
+                "Mark it as inactive instead."
+            ),
+        )
 
 
 # -------------------- FastAPI Application --------------------
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    prepare_database()
+    yield
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="OptiSched API",
     description="Academic timetable management and optimization API",
-    version="0.2.0",
+    version="1.0.0",
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_origins=[
+        origin.strip()
+        for origin in os.getenv(
+            "CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
+        ).split(",")
+        if origin.strip()
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Content-Disposition"],
 )
+
+# Everything except health checks and sign-in requires a signed-in user.
+api = APIRouter(dependencies=[Depends(get_current_user)])
+admin = APIRouter(dependencies=[Depends(require_admin)])
 
 
 # -------------------- Database Setup --------------------
-@app.on_event("startup")
-def create_tables():
-    Base.metadata.create_all(bind=engine)
-    # Automatically initialize admin account from environment if provided (production/dev mode only)
+def prepare_database():
+    """Create or extend the tables, and the first administrator if one is configured."""
+    if os.getenv("AUTO_MIGRATE", "1") == "0":
+        Base.metadata.create_all(bind=engine)
+    else:
+        for change in upgrade(engine):
+            log.info("Database: %s", change)
     if os.getenv("TESTING") != "1":
         try:
             from init_admin import ensure_admin_user_exists
+
             ensure_admin_user_exists()
-        except Exception:
-            pass
-
-
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
+        except Exception as exc:
+            log.warning("The administrator account was not created: %s", exc)
 
 
 # -------------------- Home and Health APIs --------------------
@@ -228,56 +271,8 @@ def database_health():
         raise HTTPException(status_code=503, detail="Database connection failed")
 
 
-# -------------------- Authentication & Login APIs --------------------
-@app.post("/api/auth/login")
-def login(credentials: LoginRequest, db: Session = Depends(get_db)):
-    """
-    Authenticates a user using bcrypt password verification against stored password_hash.
-    Never stores or logs plain passwords.
-    """
-    email_clean = str(credentials.email).strip().lower()
-    user = db.query(User).filter(User.email == email_clean).first()
-    if not user or not user.is_active:
-        raise HTTPException(status_code=401, detail="Invalid email or password")
-
-    if not verify_password(credentials.password, user.password_hash):
-        raise HTTPException(status_code=401, detail="Invalid email or password")
-
-    dashboard_map = {
-        "admin": "/admin",
-        "faculty": "/faculty",
-        "student": "/student",
-    }
-
-    return {
-        "status": "success",
-        "message": f"Successfully authenticated as {user.role}",
-        "user": {
-            "id": user.id,
-            "id_str": str(user.id),
-            "email": user.email,
-            "role": user.role,
-            "name": user.name,
-        },
-        "target_dashboard": dashboard_map.get(user.role, "/student"),
-    }
-
-
-@app.get("/api/auth/password-policy")
-def get_password_policy():
-    """
-    Returns current application password policy settings.
-    Enforces minimum 8 characters across all roles.
-    """
-    return {
-        "min_length": MIN_PASSWORD_LENGTH,
-        "algorithm": "bcrypt",
-        "description": f"Minimum password length is {MIN_PASSWORD_LENGTH} characters for all accounts including Admin.",
-    }
-
-
 # -------------------- User Management & Retrieval APIs --------------------
-@app.get("/api/users", response_model=list[UserResponse])
+@admin.get("/api/users", response_model=list[UserResponse])
 def list_users(db: Session = Depends(get_db)):
     """
     Returns all registered users with their 26-character ULIDs.
@@ -298,7 +293,7 @@ def list_users(db: Session = Depends(get_db)):
     ]
 
 
-@app.get("/api/users/{user_id}", response_model=UserResponse)
+@admin.get("/api/users/{user_id}", response_model=UserResponse)
 def get_user(user_id: str, db: Session = Depends(get_db)):
     """
     Retrieves a user by their 26-character ULID string.
@@ -318,7 +313,7 @@ def get_user(user_id: str, db: Session = Depends(get_db)):
     )
 
 
-@app.post("/api/users", response_model=UserResponse, status_code=201)
+@admin.post("/api/users", response_model=UserResponse, status_code=201)
 def create_user(user_in: UserCreate, db: Session = Depends(get_db)):
     """
     Creates a new user account with an automatically generated 26-character ULID,
@@ -352,7 +347,7 @@ def create_user(user_in: UserCreate, db: Session = Depends(get_db)):
     )
 
 
-@app.put("/api/users/{user_id}", response_model=UserResponse)
+@admin.put("/api/users/{user_id}", response_model=UserResponse)
 def update_user(user_id: str, user_update: UserUpdate, db: Session = Depends(get_db)):
     """
     Updates an existing user. If a new password is provided, strictly validates
@@ -379,7 +374,7 @@ def update_user(user_id: str, user_update: UserUpdate, db: Session = Depends(get
         validate_password_policy(user_update.password, role=user.role)
         user.password_hash = hash_password(user_update.password)
 
-    user.updated_at = datetime.utcnow()
+    user.updated_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(user)
     return UserResponse(
@@ -394,7 +389,7 @@ def update_user(user_id: str, user_update: UserUpdate, db: Session = Depends(get
     )
 
 
-@app.delete("/api/users/{user_id}", status_code=200)
+@admin.delete("/api/users/{user_id}", status_code=200)
 def delete_user(user_id: str, db: Session = Depends(get_db)):
     """
     Deletes a user account by ULID.
@@ -408,7 +403,7 @@ def delete_user(user_id: str, db: Session = Depends(get_db)):
 
 
 # -------------------- Admin System Monitoring APIs --------------------
-@app.get("/api/admin/system/status")
+@admin.get("/api/admin/system/status")
 def get_system_status(db: Session = Depends(get_db)):
     """
     Provides real-time system metrics, database health, entity counts,
@@ -430,8 +425,8 @@ def get_system_status(db: Session = Depends(get_db)):
     return {
         "status": "healthy",
         "service": "OptiSched University Operations Platform",
-        "version": "0.2.0",
-        "timestamp": datetime.utcnow().isoformat(),
+        "version": app.version,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
         "database": {
             "connected": True,
             "engine": engine.dialect.name,
@@ -458,7 +453,7 @@ def get_system_status(db: Session = Depends(get_db)):
 
 
 # -------------------- Faculty APIs --------------------
-@app.get("/api/faculty")
+@api.get("/api/faculty")
 def list_faculty(db: Session = Depends(get_db)):
     faculty_members = db.query(Faculty).order_by(Faculty.name).all()
 
@@ -489,6 +484,8 @@ def list_faculty(db: Session = Depends(get_db)):
             "name": f.name,
             "email": f.email,
             "department": f.department,
+            "max_periods_per_day": f.max_periods_per_day,
+            "max_periods_per_week": f.max_periods_per_week,
             "is_active": f.is_active,
             "weekly_workload": workloads.get(f.id, 0),
             "qualifications": qualifications_map.get(f.id, []),
@@ -497,7 +494,7 @@ def list_faculty(db: Session = Depends(get_db)):
     ]
 
 
-@app.get("/api/faculty/{faculty_id}")
+@api.get("/api/faculty/{faculty_id}")
 def get_faculty(faculty_id: int, db: Session = Depends(get_db)):
     fac = db.query(Faculty).filter(Faculty.id == faculty_id).first()
     if not fac:
@@ -516,6 +513,8 @@ def get_faculty(faculty_id: int, db: Session = Depends(get_db)):
         "name": fac.name,
         "email": fac.email,
         "department": fac.department,
+        "max_periods_per_day": fac.max_periods_per_day,
+        "max_periods_per_week": fac.max_periods_per_week,
         "is_active": fac.is_active,
         "weekly_workload": weekly_workload,
         "qualifications": [
@@ -535,7 +534,7 @@ def get_faculty(faculty_id: int, db: Session = Depends(get_db)):
     }
 
 
-@app.post("/api/faculty", status_code=201)
+@api.post("/api/faculty", status_code=201)
 def create_faculty(
     faculty_data: FacultyCreate,
     db: Session = Depends(get_db),
@@ -554,6 +553,7 @@ def create_faculty(
         email=str(faculty_data.email),
         department=faculty_data.department,
     )
+    apply_optional(faculty, faculty_data, "max_periods_per_day", "max_periods_per_week")
     try:
         db.add(faculty)
         db.commit()
@@ -568,11 +568,13 @@ def create_faculty(
         "name": faculty.name,
         "email": faculty.email,
         "department": faculty.department,
+        "max_periods_per_day": faculty.max_periods_per_day,
+        "max_periods_per_week": faculty.max_periods_per_week,
         "is_active": faculty.is_active,
     }
 
 
-@app.put("/api/faculty/{faculty_id}")
+@api.put("/api/faculty/{faculty_id}")
 def update_faculty(
     faculty_id: int,
     faculty_data: FacultyUpdate,
@@ -597,6 +599,7 @@ def update_faculty(
         faculty.department = faculty_data.department
     if faculty_data.is_active is not None:
         faculty.is_active = faculty_data.is_active
+    apply_optional(faculty, faculty_data, "max_periods_per_day", "max_periods_per_week")
 
     try:
         db.commit()
@@ -612,11 +615,13 @@ def update_faculty(
         "name": faculty.name,
         "email": faculty.email,
         "department": faculty.department,
+        "max_periods_per_day": faculty.max_periods_per_day,
+        "max_periods_per_week": faculty.max_periods_per_week,
         "is_active": faculty.is_active,
     }
 
 
-@app.delete("/api/faculty/{faculty_id}")
+@api.delete("/api/faculty/{faculty_id}")
 def delete_faculty(
     faculty_id: int,
     db: Session = Depends(get_db),
@@ -638,6 +643,7 @@ def delete_faculty(
             ),
         )
 
+    refuse_if_published(db, PublishedTimetableEntry.faculty_id, faculty_id, f"'{faculty.name}'")
     try:
         # Remove qualification mappings first
         db.query(FacultySubject).filter(FacultySubject.faculty_id == faculty_id).delete()
@@ -653,7 +659,7 @@ def delete_faculty(
     }
 
 
-@app.post("/api/faculty/{faculty_id}/qualifications", status_code=201)
+@api.post("/api/faculty/{faculty_id}/qualifications", status_code=201)
 def assign_faculty_qualification(
     faculty_id: int,
     payload: dict,
@@ -695,7 +701,7 @@ def assign_faculty_qualification(
     }
 
 
-@app.delete("/api/faculty/{faculty_id}/qualifications/{subject_id}")
+@api.delete("/api/faculty/{faculty_id}/qualifications/{subject_id}")
 def remove_faculty_qualification(
     faculty_id: int,
     subject_id: int,
@@ -738,7 +744,7 @@ def remove_faculty_qualification(
 
 
 # -------------------- Academic Data Overview --------------------
-@app.get("/api/academic-data/overview")
+@api.get("/api/academic-data/overview")
 def get_academic_data_overview(db: Session = Depends(get_db)):
     sections = db.query(ClassSection).all()
     subjects = db.query(Subject).all()
@@ -790,7 +796,7 @@ def get_academic_data_overview(db: Session = Depends(get_db)):
 
 
 # -------------------- Student Section APIs --------------------
-@app.post("/api/sections", status_code=201)
+@api.post("/api/sections", status_code=201)
 def create_section(
     section_data: SectionCreate,
     db: Session = Depends(get_db),
@@ -825,6 +831,7 @@ def create_section(
         student_count=section_data.student_count,
         is_active=section_data.is_active,
     )
+    apply_optional(section, section_data, "campus")
     try:
         db.add(section)
         db.commit()
@@ -842,12 +849,12 @@ def create_section(
         "message": "Section created successfully", "id": section.id,
         "name": section.name, "department": section.department,
         "academic_year": section.academic_year, "semester": section.semester,
-        "student_count": section.student_count,
+        "student_count": section.student_count, "campus": section.campus,
         "is_active": section.is_active,
     }
 
 
-@app.get("/api/sections")
+@api.get("/api/sections")
 def list_sections(db: Session = Depends(get_db)):
     sections = db.query(ClassSection).order_by(ClassSection.semester, ClassSection.name).all()
     offerings = db.query(CourseOffering).all()
@@ -859,7 +866,7 @@ def list_sections(db: Session = Depends(get_db)):
         {
             "id": s.id, "name": s.name, "department": s.department,
             "academic_year": s.academic_year, "semester": s.semester,
-            "student_count": getattr(s, "student_count", None),
+            "student_count": s.student_count, "campus": s.campus,
             "is_active": s.is_active,
             "offerings_count": off_counts.get(s.id, 0),
         }
@@ -867,7 +874,7 @@ def list_sections(db: Session = Depends(get_db)):
     ]
 
 
-@app.get("/api/sections/{section_id}")
+@api.get("/api/sections/{section_id}")
 def get_section(section_id: int, db: Session = Depends(get_db)):
     sec = db.query(ClassSection).filter(ClassSection.id == section_id).first()
     if not sec:
@@ -879,13 +886,14 @@ def get_section(section_id: int, db: Session = Depends(get_db)):
         "department": sec.department,
         "academic_year": sec.academic_year,
         "semester": sec.semester,
-        "student_count": getattr(sec, "student_count", None),
+        "student_count": sec.student_count,
+        "campus": sec.campus,
         "is_active": sec.is_active,
         "offerings_count": len(offerings),
     }
 
 
-@app.put("/api/sections/{section_id}")
+@api.put("/api/sections/{section_id}")
 def update_section(
     section_id: int,
     section_data: SectionUpdate,
@@ -942,6 +950,7 @@ def update_section(
         sec.student_count = section_data.student_count
     if section_data.is_active is not None:
         sec.is_active = section_data.is_active
+    apply_optional(sec, section_data, "campus")
 
     try:
         db.commit()
@@ -963,12 +972,13 @@ def update_section(
         "department": sec.department,
         "academic_year": sec.academic_year,
         "semester": sec.semester,
-        "student_count": getattr(sec, "student_count", 60) or 60,
+        "student_count": sec.student_count,
+        "campus": sec.campus,
         "is_active": sec.is_active,
     }
 
 
-@app.delete("/api/sections/{section_id}")
+@api.delete("/api/sections/{section_id}")
 def delete_section(
     section_id: int,
     db: Session = Depends(get_db),
@@ -990,6 +1000,7 @@ def delete_section(
             ),
         )
 
+    refuse_if_published(db, PublishedTimetableEntry.class_id, section_id, f"Section '{sec.name}'")
     try:
         db.delete(sec)
         db.commit()
@@ -1001,7 +1012,7 @@ def delete_section(
 
 
 # -------------------- Subject APIs --------------------
-@app.post("/api/subjects", status_code=201)
+@api.post("/api/subjects", status_code=201)
 def create_subject(
     subject_data: SubjectCreate,
     db: Session = Depends(get_db),
@@ -1034,7 +1045,7 @@ def create_subject(
     }
 
 
-@app.get("/api/subjects")
+@api.get("/api/subjects")
 def list_subjects(db: Session = Depends(get_db)):
     subjects = db.query(Subject).order_by(Subject.code).all()
     mappings = db.query(FacultySubject).all()
@@ -1061,7 +1072,7 @@ def list_subjects(db: Session = Depends(get_db)):
     ]
 
 
-@app.get("/api/subjects/{subject_id}")
+@api.get("/api/subjects/{subject_id}")
 def get_subject(subject_id: int, db: Session = Depends(get_db)):
     sub = db.query(Subject).filter(Subject.id == subject_id).first()
     if not sub:
@@ -1080,7 +1091,7 @@ def get_subject(subject_id: int, db: Session = Depends(get_db)):
     }
 
 
-@app.put("/api/subjects/{subject_id}")
+@api.put("/api/subjects/{subject_id}")
 def update_subject(
     subject_id: int,
     subject_data: SubjectUpdate,
@@ -1128,7 +1139,7 @@ def update_subject(
     }
 
 
-@app.delete("/api/subjects/{subject_id}")
+@api.delete("/api/subjects/{subject_id}")
 def delete_subject(
     subject_id: int,
     db: Session = Depends(get_db),
@@ -1150,6 +1161,7 @@ def delete_subject(
             ),
         )
 
+    refuse_if_published(db, PublishedTimetableEntry.subject_id, subject_id, "This subject")
     try:
         # Delete associated qualification mappings first
         db.query(FacultySubject).filter(FacultySubject.subject_id == subject_id).delete()
@@ -1163,7 +1175,7 @@ def delete_subject(
 
 
 # -------------------- Rooms APIs --------------------
-@app.post("/api/rooms", status_code=201)
+@api.post("/api/rooms", status_code=201)
 def create_room(
     room_data: RoomCreate,
     db: Session = Depends(get_db),
@@ -1175,14 +1187,16 @@ def create_room(
     if room_data.capacity <= 0:
         raise HTTPException(status_code=400, detail="Room capacity must be greater than zero")
     norm_type = room_data.room_type.strip().lower()
-    if norm_type in ("classroom", "lecture_hall", "lecture"):
+    if norm_type in ("lecture_hall", "lecture", "hall"):
+        norm_type = "lecture_hall"
+    elif norm_type == "classroom":
         norm_type = "classroom"
     elif norm_type in ("lab", "laboratory"):
         norm_type = "lab"
     else:
         raise HTTPException(
             status_code=400,
-            detail="Room type must be classroom or lab",
+            detail="Room type must be classroom, lecture hall or lab",
         )
     bldg_clean = room_data.building.strip() if room_data.building else None
     bldg_filter = Room.building == bldg_clean if bldg_clean else Room.building.is_(None)
@@ -1194,6 +1208,7 @@ def create_room(
         capacity=room_data.capacity, building=bldg_clean,
         is_active=room_data.is_active,
     )
+    apply_optional(room, room_data, "campus")
     try:
         db.add(room)
         db.commit()
@@ -1208,34 +1223,36 @@ def create_room(
     return {
         "message": "Room created successfully", "id": room.id, "name": room.name,
         "room_type": room.room_type, "capacity": room.capacity,
-        "building": room.building, "is_active": room.is_active,
+        "building": room.building, "campus": room.campus, "is_active": room.is_active,
     }
 
 
-@app.get("/api/rooms")
+@api.get("/api/rooms")
 def list_rooms(db: Session = Depends(get_db)):
     rooms = db.query(Room).order_by(Room.name).all()
     return [
         {
             "id": r.id, "name": r.name, "room_type": r.room_type,
-            "capacity": r.capacity, "building": r.building, "is_active": r.is_active,
+            "capacity": r.capacity, "building": r.building, "campus": r.campus,
+            "is_active": r.is_active,
         }
         for r in rooms
     ]
 
 
-@app.get("/api/rooms/{room_id}")
+@api.get("/api/rooms/{room_id}")
 def get_room(room_id: int, db: Session = Depends(get_db)):
     room = db.query(Room).filter(Room.id == room_id).first()
     if not room:
         raise HTTPException(status_code=404, detail="Room not found")
     return {
         "id": room.id, "name": room.name, "room_type": room.room_type,
-        "capacity": room.capacity, "building": room.building, "is_active": room.is_active,
+        "capacity": room.capacity, "building": room.building, "campus": room.campus,
+        "is_active": room.is_active,
     }
 
 
-@app.put("/api/rooms/{room_id}")
+@api.put("/api/rooms/{room_id}")
 def update_room(
     room_id: int,
     room_data: RoomUpdate,
@@ -1266,12 +1283,14 @@ def update_room(
 
     if room_data.room_type is not None:
         norm_type = room_data.room_type.strip().lower()
-        if norm_type in ("classroom", "lecture_hall", "lecture"):
+        if norm_type in ("lecture_hall", "lecture", "hall"):
+            norm_type = "lecture_hall"
+        elif norm_type == "classroom":
             norm_type = "classroom"
         elif norm_type in ("lab", "laboratory"):
             norm_type = "lab"
         else:
-            raise HTTPException(status_code=400, detail="Room type must be classroom or lab")
+            raise HTTPException(status_code=400, detail="Room type must be classroom, lecture hall or lab")
         room.room_type = norm_type
 
     if room_data.capacity is not None:
@@ -1281,6 +1300,7 @@ def update_room(
 
     if room_data.is_active is not None:
         room.is_active = room_data.is_active
+    apply_optional(room, room_data, "campus")
 
     try:
         db.commit()
@@ -1300,11 +1320,12 @@ def update_room(
         "room_type": room.room_type,
         "capacity": room.capacity,
         "building": room.building,
+        "campus": room.campus,
         "is_active": room.is_active,
     }
 
 
-@app.delete("/api/rooms/{room_id}")
+@api.delete("/api/rooms/{room_id}")
 def delete_room(
     room_id: int,
     db: Session = Depends(get_db),
@@ -1314,6 +1335,7 @@ def delete_room(
     if not room:
         raise HTTPException(status_code=404, detail="Room not found")
 
+    refuse_if_published(db, PublishedTimetableEntry.room_id, room_id, f"Room '{room.name}'")
     try:
         db.delete(room)
         db.commit()
@@ -1324,51 +1346,15 @@ def delete_room(
     return {"message": f"Room '{room.name}' deleted successfully", "id": room_id}
 
 
-@app.get("/api/rooms/{room_id}/schedule")
+@api.get("/api/rooms/{room_id}/schedule")
 def get_room_schedule(room_id: int, db: Session = Depends(get_db)):
     room = db.query(Room).filter(Room.id == room_id).first()
     if not room:
         raise HTTPException(status_code=404, detail="Room not found")
 
-    entries = (
-        db.query(PublishedTimetableEntry)
-        .join(PublishedTimetable, PublishedTimetableEntry.timetable_id == PublishedTimetable.id)
-        .filter(
-            PublishedTimetableEntry.room_id == room_id,
-            PublishedTimetable.is_active.is_(True),
-        )
-        .all()
+    schedule = chronological(
+        [entry_to_dict(e) for e in effective_entries(db) if e.room_id == room_id]
     )
-
-    schedule = [
-        {
-            "id": e.id,
-            "day": e.day,
-            "period": e.period,
-            "start_time": e.start_time,
-            "end_time": e.end_time,
-            "class_id": e.class_id,
-            "class_name": e.class_name,
-            "department": e.department,
-            "semester": e.semester,
-            "subject_id": e.subject_id,
-            "subject_code": e.subject_code,
-            "subject_name": e.subject_name,
-            "faculty_id": e.faculty_id,
-            "faculty_name": e.faculty_name,
-            "room_id": e.room_id,
-            "room_name": e.room_name,
-            "room_type": e.room_type,
-            "occurrence": e.occurrence,
-        }
-        for e in entries
-    ]
-
-    day_rank = {day: i for i, day in enumerate(VALID_DAYS)}
-    schedule.sort(key=lambda row: (
-        day_rank.get(row["day"], 99),
-        _to_minutes(row["start_time"]),
-    ))
 
     return {
         "room_id": room.id,
@@ -1383,7 +1369,7 @@ def get_room_schedule(room_id: int, db: Session = Depends(get_db)):
 
 
 # -------------------- Course Offerings APIs --------------------
-@app.post("/api/course-offerings", status_code=201)
+@api.post("/api/course-offerings", status_code=201)
 def create_course_offering(
     offering_data: CourseOfferingCreate,
     db: Session = Depends(get_db),
@@ -1433,6 +1419,7 @@ def create_course_offering(
         faculty_id=offering_data.faculty_id, weekly_periods=offering_data.weekly_periods,
         requires_lab=offering_data.requires_lab,
     )
+    apply_optional(offering, offering_data, "session_length", "combined_group", "elective_basket", "expected_students")
     try:
         db.add(offering)
         db.commit()
@@ -1448,6 +1435,10 @@ def create_course_offering(
         "class_id": offering.class_id, "subject_id": offering.subject_id,
         "faculty_id": offering.faculty_id, "weekly_periods": offering.weekly_periods,
         "requires_lab": offering.requires_lab,
+        "session_length": offering.session_length,
+        "combined_group": offering.combined_group,
+        "elective_basket": offering.elective_basket,
+        "expected_students": offering.expected_students,
         "class_name": section.name,
         "subject_code": subject.code,
         "subject_name": subject.name,
@@ -1455,7 +1446,7 @@ def create_course_offering(
     }
 
 
-@app.get("/api/course-offerings")
+@api.get("/api/course-offerings")
 def list_course_offerings(db: Session = Depends(get_db)):
     offerings = db.query(CourseOffering).order_by(
         CourseOffering.class_id, CourseOffering.subject_id,
@@ -1479,12 +1470,16 @@ def list_course_offerings(db: Session = Depends(get_db)):
             "faculty_name": faculty_map.get(o.faculty_id).name if o.faculty_id in faculty_map else f"Faculty {o.faculty_id}",
             "weekly_periods": o.weekly_periods,
             "requires_lab": o.requires_lab,
+            "session_length": o.session_length,
+            "combined_group": o.combined_group,
+            "elective_basket": o.elective_basket,
+            "expected_students": o.expected_students,
         }
         for o in offerings
     ]
 
 
-@app.get("/api/course-offerings/{offering_id}")
+@api.get("/api/course-offerings/{offering_id}")
 def get_course_offering(offering_id: int, db: Session = Depends(get_db)):
     off = db.query(CourseOffering).filter(CourseOffering.id == offering_id).first()
     if not off:
@@ -1505,10 +1500,14 @@ def get_course_offering(offering_id: int, db: Session = Depends(get_db)):
         "faculty_name": fac.name if fac else "Unknown",
         "weekly_periods": off.weekly_periods,
         "requires_lab": off.requires_lab,
+        "session_length": off.session_length,
+        "combined_group": off.combined_group,
+        "elective_basket": off.elective_basket,
+        "expected_students": off.expected_students,
     }
 
 
-@app.put("/api/course-offerings/{offering_id}")
+@api.put("/api/course-offerings/{offering_id}")
 def update_course_offering(
     offering_id: int,
     offering_data: CourseOfferingUpdate,
@@ -1567,6 +1566,7 @@ def update_course_offering(
         off.weekly_periods = offering_data.weekly_periods
     if offering_data.requires_lab is not None:
         off.requires_lab = offering_data.requires_lab
+    apply_optional(off, offering_data, "session_length", "combined_group", "elective_basket", "expected_students")
 
     try:
         db.commit()
@@ -1586,10 +1586,14 @@ def update_course_offering(
         "faculty_id": off.faculty_id,
         "weekly_periods": off.weekly_periods,
         "requires_lab": off.requires_lab,
+        "session_length": off.session_length,
+        "combined_group": off.combined_group,
+        "elective_basket": off.elective_basket,
+        "expected_students": off.expected_students,
     }
 
 
-@app.delete("/api/course-offerings/{offering_id}")
+@api.delete("/api/course-offerings/{offering_id}")
 def delete_course_offering(
     offering_id: int,
     db: Session = Depends(get_db),
@@ -1610,7 +1614,7 @@ def delete_course_offering(
 
 
 # -------------------- Timetable Configuration APIs --------------------
-@app.get("/api/timetable/configurations")
+@api.get("/api/timetable/configurations")
 def list_timetable_configurations(department: str | None = None, db: Session = Depends(get_db)):
     query = db.query(TimetableConfig)
     if department:
@@ -1637,7 +1641,7 @@ def list_timetable_configurations(department: str | None = None, db: Session = D
     ]
 
 
-@app.get("/api/timetable/configurations/{semester}")
+@api.get("/api/timetable/configurations/{semester}")
 def get_timetable_configuration(semester: int, department: str | None = None, db: Session = Depends(get_db)):
     if not 1 <= semester <= 8:
         raise HTTPException(status_code=400, detail="Semester must be between 1 and 8.")
@@ -1688,7 +1692,7 @@ def get_timetable_configuration(semester: int, department: str | None = None, db
     }
 
 
-@app.put("/api/timetable/configurations/{semester}")
+@api.put("/api/timetable/configurations/{semester}")
 def save_timetable_configuration(
     semester: int,
     data: TimetableConfigSave,
@@ -1786,9 +1790,10 @@ def save_timetable_configuration(
     }
 
 
-@app.delete("/api/timetable/configurations/{semester}")
+@api.delete("/api/timetable/configurations/{semester}")
 def delete_timetable_configuration(
     semester: int,
+    department: str | None = None,
     db: Session = Depends(get_db),
     current_user: dict = Depends(require_admin),
 ):
@@ -1796,7 +1801,9 @@ def delete_timetable_configuration(
         raise HTTPException(status_code=400, detail="Semester must be between 1 and 8.")
 
     config = db.query(TimetableConfig).filter(
-        TimetableConfig.semester == semester
+        TimetableConfig.semester == semester,
+        TimetableConfig.department == department.strip() if department
+        else TimetableConfig.department.is_(None),
     ).first()
 
     if not config:
@@ -1823,7 +1830,7 @@ def delete_timetable_configuration(
 
 
 # -------------------- Faculty-Subjects API --------------------
-@app.get("/api/faculty-subjects")
+@api.get("/api/faculty-subjects")
 def list_faculty_subjects(db: Session = Depends(get_db)):
     mappings = db.query(FacultySubject).all()
     faculty_map = {f.id: f for f in db.query(Faculty).all()}
@@ -1843,7 +1850,7 @@ def list_faculty_subjects(db: Session = Depends(get_db)):
     ]
 
 
-@app.post("/api/faculty-subjects", status_code=201)
+@api.post("/api/faculty-subjects", status_code=201)
 def create_faculty_subject(
     payload: FacultySubjectCreate,
     db: Session = Depends(get_db),
@@ -1891,7 +1898,7 @@ def create_faculty_subject(
     }
 
 
-@app.delete("/api/faculty-subjects/{mapping_id}")
+@api.delete("/api/faculty-subjects/{mapping_id}")
 def delete_faculty_subject_by_id(
     mapping_id: int,
     db: Session = Depends(get_db),
@@ -1926,7 +1933,7 @@ def delete_faculty_subject_by_id(
 
 
 # -------------------- Faculty Availability APIs --------------------
-@app.get("/api/faculty-availability")
+@api.get("/api/faculty-availability")
 def list_faculty_availability(
     faculty_id: int | None = None,
     db: Session = Depends(get_db),
@@ -1960,7 +1967,7 @@ def list_faculty_availability(
     return result
 
 
-@app.get("/api/faculty/{faculty_id}/availability")
+@api.get("/api/faculty/{faculty_id}/availability")
 def get_faculty_availability(
     faculty_id: int,
     db: Session = Depends(get_db),
@@ -1993,7 +2000,7 @@ def get_faculty_availability(
     return result
 
 
-@app.post("/api/faculty-availability", status_code=201)
+@api.post("/api/faculty-availability", status_code=201)
 def create_faculty_availability(
     payload: FacultyAvailabilityCreate,
     db: Session = Depends(get_db),
@@ -2048,7 +2055,7 @@ def create_faculty_availability(
     }
 
 
-@app.delete("/api/faculty-availability/{availability_id}")
+@api.delete("/api/faculty-availability/{availability_id}")
 def delete_faculty_availability(
     availability_id: int,
     db: Session = Depends(get_db),
@@ -2072,7 +2079,7 @@ def delete_faculty_availability(
 EMAIL_REGEX = re.compile(r"^[\w\.\+\-]+@[\w\-]+\.[a-zA-Z0-9\.\-]+$")
 
 
-@app.post("/api/import/csv")
+@api.post("/api/import/csv")
 def import_csv_data(
     payload: CsvImportRequest,
     db: Session = Depends(get_db),
@@ -2489,496 +2496,43 @@ def import_csv_data(
 
 
 # -------------------- Load Demo Data (Optional Explicit Action) --------------------
-@app.post("/api/academic-data/load-demo-data")
-def load_sample_dataset_demo_data(
+SAMPLE_DIR = Path(__file__).resolve().parents[2] / "Sample_Dataset"
+
+
+@api.post("/api/academic-data/load-demo-data")
+def load_demo_data(
+    dataset: Literal["university", "simple"] = "university",
     db: Session = Depends(get_db),
     current_user: dict = Depends(require_admin),
 ):
+    """Add synthetic demo records, only when the administrator asks for them.
+
+    `university` is the two-campus workbook with joint classes and electives; `simple` is
+    the original set of CSV files.
     """
-    Explicitly populates database from Sample_Dataset files ONLY when requested by the administrator.
-    """
-    import os
-    from pathlib import Path
-
-    sample_dir = Path(__file__).resolve().parents[2] / "Sample_Dataset"
-    if not sample_dir.exists():
-        raise HTTPException(status_code=404, detail="Sample_Dataset directory not found.")
-
-    imported_summary = {}
-
-    try:
-        # 1. Classes
-        classes_path = sample_dir / "classes.csv"
-        if classes_path.exists():
-            with open(classes_path, mode="r", encoding="utf-8-sig") as f:
-                reader = csv.DictReader(f)
-                added = 0
-                for r in reader:
-                    cid = r["class_id"].strip()
-                    sec = r["section"].strip()
-                    name = f"{cid}-{sec}" if sec and sec not in cid else cid
-                    if not db.query(ClassSection).filter(ClassSection.name == name).first():
-                        sem = int(r.get("semester", 1))
-                        db.add(ClassSection(
-                            name=name,
-                            department=r.get("programme", "CSE"),
-                            semester=sem,
-                            academic_year=max(1, min(4, ((sem - 1) // 2) + 1)),
-                            student_count=int(r.get("student_count", 60) or 60),
-                            is_active=True,
-                        ))
-                        added += 1
-                db.commit()
-                imported_summary["sections"] = added
-
-        # 2. Subjects
-        sub_path = sample_dir / "subjects.csv"
-        if sub_path.exists():
-            with open(sub_path, mode="r", encoding="utf-8-sig") as f:
-                reader = csv.DictReader(f)
-                added = 0
-                for r in reader:
-                    code = r["subject_id"].strip().upper()
-                    if not db.query(Subject).filter(Subject.code == code).first():
-                        db.add(Subject(
-                            code=code,
-                            name=r["subject_name"].strip(),
-                            department="CSE",
-                        ))
-                        added += 1
-                db.commit()
-                imported_summary["subjects"] = added
-
-        # 3. Faculty
-        fac_path = sample_dir / "faculty.csv"
-        if fac_path.exists():
-            with open(fac_path, mode="r", encoding="utf-8-sig") as f:
-                reader = csv.DictReader(f)
-                added = 0
-                for r in reader:
-                    fid = r["faculty_id"].strip()
-                    if not db.query(Faculty).filter(Faculty.employee_id == fid).first():
-                        db.add(Faculty(
-                            employee_id=fid,
-                            name=r["faculty_name"].strip(),
-                            email=f"{fid.lower()}@optisched.edu",
-                            department="CSE",
-                            is_active=True,
-                        ))
-                        added += 1
-                db.commit()
-                imported_summary["faculty"] = added
-
-        # 4. Rooms
-        room_path = sample_dir / "rooms.csv"
-        if room_path.exists():
-            with open(room_path, mode="r", encoding="utf-8-sig") as f:
-                reader = csv.DictReader(f)
-                added = 0
-                for r in reader:
-                    rname = r.get("room_name", r.get("room_id", "")).strip()
-                    if not db.query(Room).filter(Room.name == rname).first():
-                        rtype = r.get("room_type", "classroom").strip().lower()
-                        db.add(Room(
-                            name=rname,
-                            room_type="lab" if "lab" in rtype else "classroom",
-                            capacity=int(r.get("capacity", 60)),
-                            building="Academic Wing",
-                            is_active=True,
-                        ))
-                        added += 1
-                db.commit()
-                imported_summary["rooms"] = added
-
-        # 5. Faculty Subjects
-        fs_path = sample_dir / "faculty_subjects.csv"
-        if fs_path.exists():
-            fac_by_code = {f.employee_id.lower(): f for f in db.query(Faculty).all()}
-            sub_by_code = {s.code.lower(): s for s in db.query(Subject).all()}
-            with open(fs_path, mode="r", encoding="utf-8-sig") as f:
-                reader = csv.DictReader(f)
-                added = 0
-                for r in reader:
-                    fid = r["faculty_id"].strip().lower()
-                    sid = r["subject_id"].strip().lower()
-                    if fid in fac_by_code and sid in sub_by_code:
-                        f_obj = fac_by_code[fid]
-                        s_obj = sub_by_code[sid]
-                        if not db.query(FacultySubject).filter(
-                            FacultySubject.faculty_id == f_obj.id,
-                            FacultySubject.subject_id == s_obj.id,
-                        ).first():
-                            db.add(FacultySubject(faculty_id=f_obj.id, subject_id=s_obj.id))
-                            added += 1
-                db.commit()
-                imported_summary["qualifications"] = added
-
-        # 6. Requirements
-        req_path = sample_dir / "requirements.csv"
-        if req_path.exists():
-            sec_by_name = {s.name.lower(): s for s in db.query(ClassSection).all()}
-            fac_by_code = {f.employee_id.lower(): f for f in db.query(Faculty).all()}
-            sub_by_code = {s.code.lower(): s for s in db.query(Subject).all()}
-            with open(req_path, mode="r", encoding="utf-8-sig") as f:
-                reader = csv.DictReader(f)
-                added = 0
-                for r in reader:
-                    cid = r["class_id"].strip().lower()
-                    sid = r["subject_id"].strip().lower()
-                    fid = r["faculty_id"].strip().lower()
-
-                    sec = next((s for k, s in sec_by_name.items() if cid in k), None)
-                    sub = sub_by_code.get(sid)
-                    fac = fac_by_code.get(fid)
-
-                    if sec and sub and fac:
-                        if not db.query(CourseOffering).filter(
-                            CourseOffering.class_id == sec.id,
-                            CourseOffering.subject_id == sub.id,
-                        ).first():
-                            sessions = int(r.get("sessions_per_week", 4))
-                            duration = int(r.get("duration_periods", 1))
-                            is_lab = "lab" in sub.name.lower() or sub.code.endswith("L")
-                            db.add(CourseOffering(
-                                class_id=sec.id,
-                                subject_id=sub.id,
-                                faculty_id=fac.id,
-                                weekly_periods=sessions * duration,
-                                requires_lab=is_lab,
-                            ))
-                            added += 1
-                db.commit()
-                imported_summary["requirements"] = added
-
-    except Exception as exc:
-        db.rollback()
-        raise HTTPException(status_code=500, detail=f"Failed to load demo data: {str(exc)}")
-
-    return {
-        "status": "success",
-        "message": "Demo sample dataset loaded successfully.",
-        "imported": imported_summary,
-    }
-
-
-# -------------------- Timetable Generation --------------------
-@app.post("/api/timetable/generate")
-def generate_timetable(
-    request: TimetableGenerateRequest,
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(require_authenticated),
-):
-    """Generate a timetable and wait for the result. Use /api/timetable/jobs for long runs."""
-    return generate(db, request)
-
-
-# -------------------- Timetable Publishing & Persistence APIs --------------------
-@app.post("/api/timetable/publish", status_code=201)
-def publish_timetable(
-    request: TimetablePublishRequest,
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(require_admin),
-):
-    if not request.schedule:
-        raise HTTPException(status_code=400, detail="Cannot publish an empty timetable schedule.")
-
-    title_clean = request.title.strip()
-    if not title_clean:
-        raise HTTPException(status_code=400, detail="Timetable title cannot be empty.")
-
-    # 1. Independent validation before publishing, also against other published sections
-    validation_report = check_schedule(db, request.schedule)
-    sections_map = {x.id: x for x in db.query(ClassSection)}
-    faculty_map = {x.id: x for x in db.query(Faculty)}
-    rooms_map = {x.id: x for x in db.query(Room)}
-    subject_map = {x.id: x for x in db.query(Subject)}
-
-    if not validation_report["is_valid"]:
-        clash_summary = []
-        if validation_report["faculty_clashes"] > 0:
-            clash_summary.append(f"{validation_report['faculty_clashes']} faculty clash(es)")
-        if validation_report["room_clashes"] > 0:
-            clash_summary.append(f"{validation_report['room_clashes']} room clash(es)")
-        if validation_report["section_clashes"] > 0:
-            clash_summary.append(f"{validation_report['section_clashes']} section clash(es)")
-        if validation_report["eligibility_violations"] > 0:
-            clash_summary.append(f"{validation_report['eligibility_violations']} eligibility/capacity violation(s)")
-        raise HTTPException(
-            status_code=400,
-            detail=f"Cannot publish schedule with unresolved conflicts: {', '.join(clash_summary)}.",
-        )
-
-    # Validate referential integrity of schedule entities before persisting
-    for row in request.schedule:
-        c_id = row.get("class_id")
-        f_id = row.get("faculty_id")
-        r_id = row.get("room_id")
-        s_id = row.get("subject_id")
-        if c_id not in sections_map:
-            raise HTTPException(status_code=400, detail=f"Cannot publish schedule: referenced class_id {c_id} does not exist.")
-        if f_id not in faculty_map:
-            raise HTTPException(status_code=400, detail=f"Cannot publish schedule: referenced faculty_id {f_id} does not exist.")
-        if r_id not in rooms_map:
-            raise HTTPException(status_code=400, detail=f"Cannot publish schedule: referenced room_id {r_id} does not exist.")
-        if s_id not in subject_map:
-            raise HTTPException(status_code=400, detail=f"Cannot publish schedule: referenced subject_id {s_id} does not exist.")
-
-    # 2. Versioning: Find previous version for this scope/class/semester to preserve historical records
-    version_query = db.query(PublishedTimetable)
-    if request.scope in {"class", "section"} and request.class_id:
-        version_query = version_query.filter(PublishedTimetable.class_id == request.class_id)
-    elif request.scope == "semester" and request.semester:
-        version_query = version_query.filter(PublishedTimetable.semester == request.semester)
-    elif request.scope == "department" and request.department:
-        version_query = version_query.filter(PublishedTimetable.department == request.department)
-
-    previous_versions = version_query.order_by(PublishedTimetable.version.desc()).all()
-    next_version = (previous_versions[0].version + 1) if previous_versions else 1
-
-    # Mark previous versions for this target scope as inactive (preserving history)
-    for prev in previous_versions:
-        prev.is_active = False
-
-    publisher_name = current_user.get("user_id") or "Admin"
-
-    # 3. Create PublishedTimetable record
-    pub_table = PublishedTimetable(
-        title=title_clean,
-        version=next_version,
-        scope=request.scope,
-        class_id=request.class_id,
-        department=request.department,
-        semester=request.semester,
-        working_hours=request.working_hours,
-        solver_status=request.solver_status,
-        solve_time_seconds=request.solve_time_seconds,
-        sections_scheduled=request.sections_scheduled,
-        weekly_sessions_scheduled=len(request.schedule),
-        validation_summary=validation_report,
-        notes=request.notes or [],
-        is_active=True,
-        published_by=publisher_name,
+    paths = (
+        [SAMPLE_DIR / "OptiSched_Demo_Dataset.xlsx"] if dataset == "university"
+        else sorted(SAMPLE_DIR.glob("*.csv"))
     )
-
-    db.add(pub_table)
-    db.flush()
-
-    # 4. Insert all schedule entries
-    for row in request.schedule:
-        entry = PublishedTimetableEntry(
-            timetable_id=pub_table.id,
-            day=row["day"],
-            period=row.get("period", ""),
-            start_time=row["start_time"],
-            end_time=row["end_time"],
-            class_id=row["class_id"],
-            class_name=row["class_name"],
-            department=row.get("department", ""),
-            semester=row.get("semester", 1),
-            subject_id=row.get("subject_id") or row.get("subject_code", 0),
-            subject_code=row["subject_code"],
-            subject_name=row["subject_name"],
-            faculty_id=row.get("faculty_id", 0),
-            faculty_name=row["faculty_name"],
-            room_id=row.get("room_id", 0),
-            room_name=row["room_name"],
-            room_type=row.get("room_type", "classroom"),
-            occurrence=row.get("occurrence", 1),
-        )
-        db.add(entry)
-
-    try:
-        db.commit()
-        db.refresh(pub_table)
-    except IntegrityError as exc:
-        db.rollback()
+    if not paths or not all(p.exists() for p in paths):
+        raise HTTPException(status_code=404, detail="The demo dataset files were not found on the server.")
+    summary = import_files(db, [(p.name, p.read_bytes()) for p in paths], commit=True)
+    if summary["error_count"]:
+        first = next(e for sheet in summary["sheets"] for e in sheet["errors"])
         raise HTTPException(
-            status_code=400,
-            detail=f"Cannot publish schedule: referenced entity does not exist or violates database constraints: {str(exc)}",
+            status_code=409,
+            detail=f"The demo data conflicts with your records: {first['errors'][0]}.",
         )
-    except Exception as exc:
-        db.rollback()
-        raise HTTPException(status_code=500, detail=f"Failed to publish timetable: {str(exc)}")
-
     return {
         "status": "success",
-        "message": f"Timetable '{pub_table.title}' (Version {pub_table.version}) published successfully.",
-        "id": pub_table.id,
-        "title": pub_table.title,
-        "version": pub_table.version,
-        "scope": pub_table.scope,
-        "class_id": pub_table.class_id,
-        "semester": pub_table.semester,
-        "department": pub_table.department,
-        "sessions_published": len(request.schedule),
-        "published_at": pub_table.created_at.isoformat(),
-        "is_active": pub_table.is_active,
+        "message": "Demo dataset loaded. It is synthetic and safe to delete.",
+        "imported": {sheet["key"]: sheet["created"] for sheet in summary["sheets"]},
     }
 
 
-@app.get("/api/timetable/published")
-def list_published_timetables(
-    scope: str | None = None,
-    class_id: int | None = None,
-    is_active: bool | None = None,
-    db: Session = Depends(get_db),
-):
-    query = db.query(PublishedTimetable)
-    if scope:
-        query = query.filter(PublishedTimetable.scope == scope)
-    if class_id:
-        query = query.filter(PublishedTimetable.class_id == class_id)
-    if is_active is not None:
-        query = query.filter(PublishedTimetable.is_active.is_(is_active))
-
-    timetables = query.order_by(PublishedTimetable.created_at.desc()).all()
-    return [
-        {
-            "id": t.id,
-            "title": t.title,
-            "version": t.version,
-            "scope": t.scope,
-            "class_id": t.class_id,
-            "department": t.department,
-            "semester": t.semester,
-            "working_hours": t.working_hours,
-            "solver_status": t.solver_status,
-            "solve_time_seconds": t.solve_time_seconds,
-            "sections_scheduled": t.sections_scheduled,
-            "weekly_sessions_scheduled": t.weekly_sessions_scheduled,
-            "is_active": t.is_active,
-            "published_by": t.published_by,
-            "created_at": t.created_at.isoformat(),
-        }
-        for t in timetables
-    ]
-
-
-@app.get("/api/timetable/published/latest")
-def get_latest_published_timetable(
-    class_id: int | None = None,
-    semester: int | None = None,
-    department: str | None = None,
-    db: Session = Depends(get_db),
-):
-    query = db.query(PublishedTimetable).filter(PublishedTimetable.is_active.is_(True))
-    if class_id is not None:
-        query = query.filter(PublishedTimetable.class_id == class_id)
-    if semester is not None:
-        query = query.filter(PublishedTimetable.semester == semester)
-    if department is not None:
-        query = query.filter(PublishedTimetable.department == department)
-
-    timetable = query.order_by(PublishedTimetable.version.desc(), PublishedTimetable.created_at.desc()).first()
-    if not timetable:
-        return {
-            "status": "not_published",
-            "message": "No active published timetable found for the requested criteria.",
-            "schedule": [],
-        }
-
-    entries = [
-        {
-            "id": e.id,
-            "day": e.day,
-            "period": e.period,
-            "start_time": e.start_time,
-            "end_time": e.end_time,
-            "class_id": e.class_id,
-            "class_name": e.class_name,
-            "department": e.department,
-            "semester": e.semester,
-            "subject_id": e.subject_id,
-            "subject_code": e.subject_code,
-            "subject_name": e.subject_name,
-            "faculty_id": e.faculty_id,
-            "faculty_name": e.faculty_name,
-            "room_id": e.room_id,
-            "room_name": e.room_name,
-            "room_type": e.room_type,
-            "occurrence": e.occurrence,
-        }
-        for e in timetable.entries
-    ]
-
-    day_rank = {day: i for i, day in enumerate(VALID_DAYS)}
-    entries.sort(key=lambda row: (
-        day_rank.get(row["day"], 99),
-        _to_minutes(row["start_time"]),
-    ))
-
-    return {
-        "status": "success",
-        "id": timetable.id,
-        "title": timetable.title,
-        "version": timetable.version,
-        "scope": timetable.scope,
-        "class_id": timetable.class_id,
-        "department": timetable.department,
-        "semester": timetable.semester,
-        "working_hours": timetable.working_hours,
-        "solver_status": timetable.solver_status,
-        "solve_time_seconds": timetable.solve_time_seconds,
-        "weekly_sessions_scheduled": len(entries),
-        "is_active": timetable.is_active,
-        "published_at": timetable.created_at.isoformat(),
-        "schedule": entries,
-    }
-
-
-@app.get("/api/timetable/published/{timetable_id}")
-def get_published_timetable_by_id(
-    timetable_id: int,
-    db: Session = Depends(get_db),
-):
-    timetable = db.query(PublishedTimetable).filter(PublishedTimetable.id == timetable_id).first()
-    if not timetable:
-        raise HTTPException(status_code=404, detail="Published timetable not found")
-
-    entries = [
-        {
-            "id": e.id,
-            "day": e.day,
-            "period": e.period,
-            "start_time": e.start_time,
-            "end_time": e.end_time,
-            "class_id": e.class_id,
-            "class_name": e.class_name,
-            "department": e.department,
-            "semester": e.semester,
-            "subject_id": e.subject_id,
-            "subject_code": e.subject_code,
-            "subject_name": e.subject_name,
-            "faculty_id": e.faculty_id,
-            "faculty_name": e.faculty_name,
-            "room_id": e.room_id,
-            "room_name": e.room_name,
-            "room_type": e.room_type,
-            "occurrence": e.occurrence,
-        }
-        for e in timetable.entries
-    ]
-
-    day_rank = {day: i for i, day in enumerate(VALID_DAYS)}
-    entries.sort(key=lambda row: (
-        day_rank.get(row["day"], 99),
-        _to_minutes(row["start_time"]),
-    ))
-
-    return {
-        "id": timetable.id,
-        "title": timetable.title,
-        "version": timetable.version,
-        "scope": timetable.scope,
-        "class_id": timetable.class_id,
-        "department": timetable.department,
-        "semester": timetable.semester,
-        "working_hours": timetable.working_hours,
-        "solver_status": timetable.solver_status,
-        "solve_time_seconds": timetable.solve_time_seconds,
-        "weekly_sessions_scheduled": len(entries),
-        "is_active": timetable.is_active,
-        "published_by": timetable.published_by,
-        "created_at": timetable.created_at.isoformat(),
-        "schedule": entries,
-    }
+# -------------------- Routers --------------------
+app.include_router(session.public)
+app.include_router(admin)
+app.include_router(api)
+for module in (session, timetables, reports):
+    app.include_router(module.router, dependencies=[Depends(get_current_user)])
