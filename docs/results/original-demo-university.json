@@ -1,0 +1,28 @@
+[
+ {
+  "method": "Original solver",
+  "limit_seconds": 30,
+  "seconds": 39.32,
+  "error": "Solver timed out before finding a feasible timetable (Solver status: UNKNOWN). Time limit of 30s reached without finding a conflict-free solution. Try allocating more search time or relaxing tight constraints."
+ },
+ {
+  "method": "OptiSched engine",
+  "limit_seconds": 30,
+  "seconds": 30.15,
+  "periods": 619,
+  "double_bookings": 0,
+  "wrong_room_or_teacher": 0,
+  "institution_rules_broken": 0,
+  "penalty": 462,
+  "student_gaps": 2,
+  "faculty_gaps": 16,
+  "section_balance": 7,
+  "faculty_balance": 25,
+  "subject_repeats": 0,
+  "campus_switches": 26,
+  "outside_preference": 2,
+  "late_sessions": 6,
+  "seat_waste": 126,
+  "status": "feasible"
+ }
+]

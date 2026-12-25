@@ -565,6 +565,7 @@ class _Builder:
             if key not in seen:
                 seen.add(key)
                 elsewhere[r["faculty_id"]] += 1
+        overloaded = []
         for faculty_id, needed in faculty_periods.items():
             faculty = b.faculty_map[faculty_id]
             if needed > longest:
@@ -576,11 +577,12 @@ class _Builder:
                 )
             total = needed + elsewhere[faculty_id]
             if faculty.max_periods_per_week and total > faculty.max_periods_per_week:
-                fail(
-                    f"Faculty member '{faculty.name}' would teach {total} periods a week, above "
-                    f"their limit of {faculty.max_periods_per_week}. Reassign a course or raise "
-                    "the limit in Faculty."
-                )
+                overloaded.append(f"{faculty.name} ({total} of {faculty.max_periods_per_week})")
+        if overloaded:
+            fail(
+                "These faculty would teach more periods a week than their limit: "
+                f"{', '.join(sorted(overloaded))}. Reassign courses or raise the limits in Faculty."
+            )
         n_theory = sum(r.room_type in THEORY_ROOMS for r in b.rooms)
         n_lab = sum(r.room_type == "lab" for r in b.rooms)
         if n_theory and theory > n_theory * longest:

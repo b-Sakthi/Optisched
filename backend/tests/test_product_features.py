@@ -382,6 +382,13 @@ class ReportTests(Small):
         load = {r["name"]: r["periods_per_week"] for r in self.client.get("/api/reports/faculty-workload").json()}
         self.assertEqual(load, {"Faculty F1": 6, "Faculty F2": 9, "Faculty F3": 6, "Faculty F4": 2})
 
+    def test_students_see_no_staff_details(self):
+        self.sign_in("student")
+        for path in ("faculty", "faculty-availability", "faculty-subjects", "course-offerings",
+                     "academic-data/overview"):
+            self.assertEqual(self.client.get(f"/api/{path}").status_code, 403, path)
+        self.assertEqual(self.client.get("/api/sections").status_code, 200)
+
     def test_students_cannot_open_reports(self):
         self.sign_in("student")
         self.assertEqual(self.client.get("/api/reports/free-faculty").status_code, 403)

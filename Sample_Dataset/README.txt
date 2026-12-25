@@ -1,17 +1,16 @@
-OptiSched synthetic sample dataset
-===================================
-Files:
-- classes.csv: 20 class/section records
-- subjects.csv: sample subjects and default weekly requirements
-- faculty.csv: faculty capacity limits
-- faculty_subjects.csv: faculty qualification mapping
-- rooms.csv: rooms, capacities, and room types
-- requirements.csv: per-class subject, assigned faculty, sessions/week, and duration
-- time_slots.csv: Monday-Friday, seven teaching periods/day, plus lunch-break records
+OptiSched sample data
+=====================
+All records here are synthetic. They are not data of Alliance University.
 
-Important notes:
-- This is synthetic sample data for development and experiments, not real university data.
-- Requirements are an illustrative starting dataset, not guaranteed to be globally feasible as-is.
-- In requirements.csv, a lab row with sessions_per_week=1 and duration_periods=2 means one two-period block per week.
-- The scheduler should enforce room capacity, faculty qualification, class/faculty/room non-overlap, and consecutive lab periods.
-- For clean experiments, validate the dataset and adjust workloads/capacities before comparing CP-SAT, GA, and SA.
+OptiSched_Demo_Dataset.xlsx
+  Two campuses, 27 sections, 83 subjects, 40 faculty, 24 rooms, 206 weekly requirements, with
+  joint classes, open electives and labs. This is what "Load demo university" imports.
+  Created by:  python -m scripts.make_dataset   (in backend/)
+
+classes.csv, subjects.csv, faculty.csv, faculty_subjects.csv, rooms.csv, requirements.csv,
+time_slots.csv
+  The first sample set: 20 sections on one campus. Notes:
+  - A lab row with sessions_per_week=1 and duration_periods=2 is one double period a week.
+  - Some teachers have more periods than their own limits in faculty.csv (for example Faculty A,
+    30 periods with a limit of 20). OptiSched reports this instead of generating a timetable.
+    Raise the limits in Faculty to use this set.

@@ -10,16 +10,19 @@ Pseudocode
         place e at t; push out the sessions that now clash with it
         memory[pushed session, its old time] += 1      # do not repeat the same fight
         if stuck: hand the rest to CP-SAT as a pure feasibility problem
-    # Phase 2: large neighbourhood search (improve quality, never lose feasibility)
+    # Phase 2: annealing polish (half of the remaining time, started at a low temperature)
+    S <- best timetable found by simulated annealing from S
+    # Phase 3: large neighbourhood search (one CP-SAT piece per CPU core at a time)
     while time remains:
         N <- sessions around the most expensive person-day, chosen by an adaptive operator
-        S' <- exact CP-SAT solution for N with everything else fixed
-        if cost(S') <= cost(S): S <- S'
+        S' <- CP-SAT solution for N with everything else fixed
+        if S' is legal and cost(S') <= cost(S): S <- S'
         grow N when CP-SAT proves optimality quickly, shrink it when CP-SAT runs out of time
 
-Why it is efficient: repair reaches a legal timetable quickly even on tight data, where GA
-and SA wander among violations, and CP-SAT is only ever asked to solve small, well-chosen
-pieces, so the method keeps improving on problems too large to solve in one model.
+Why it is efficient: repair works only on the sessions that are in conflict, so a legal
+timetable appears early; annealing makes many cheap improvements; and CP-SAT is only asked to
+solve small, well-chosen pieces, so the method keeps improving on timetables that are too
+large to solve in one model. docs/EXPERIMENTS.md measures what each phase contributes.
 """
 
 from __future__ import annotations

@@ -43,7 +43,8 @@ export async function POST(request: NextRequest) {
   (await cookies()).set(SESSION_COOKIE, body.access_token, {
     httpOnly: true,
     sameSite: "strict",
-    secure: request.nextUrl.protocol === "https:",
+    // Behind a reverse proxy the browser's protocol is in the forwarded header
+    secure: (request.headers.get("x-forwarded-proto") ?? request.nextUrl.protocol).startsWith("https"),
     path: "/",
     maxAge: HOURS * 3600,
   });

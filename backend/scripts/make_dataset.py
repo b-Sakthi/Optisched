@@ -201,6 +201,14 @@ def make(size: str = "medium", seed: int = 7, room_slack: float = 1.35) -> dict[
     return data
 
 
+def make_tight(seed: int = 7) -> dict[str, list[dict]]:
+    """The medium university with six periods a day and barely enough classrooms."""
+    data = make("medium", seed, room_slack=1.0)
+    dropped = ("Period 1", "Period 8", "Period 9")
+    data["timings"] = [t for t in data["timings"] if t["period"] not in dropped]
+    return data
+
+
 def main() -> None:
     from app.services.importer import write_workbook
 

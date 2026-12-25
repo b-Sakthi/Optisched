@@ -135,7 +135,7 @@ class HardConstraintTests(DatabaseTest):
         for items in self.by_day(self.generate()["schedule"], "faculty_id").values():
             self.assertLessEqual(len(items), 2)
         self.load(faculty=[teacher("F1", max_periods_per_day=2, max_periods_per_week=9)])
-        self.assert_impossible("above their limit of 9")
+        self.assert_impossible("F1 (10 of 9)")
 
     def test_unavailable_hours_are_respected(self):
         self.load(timings=grid(HOURLY[:2], WEEK[:2]), rooms=[room("R1")], sections=[section("A")],
