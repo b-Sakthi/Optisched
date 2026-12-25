@@ -39,9 +39,9 @@ class Rules:
     weight_faculty_gap: int = 3
     weight_section_balance: int = 5
     weight_faculty_balance: int = 3
-    weight_subject_repeat: int = 8
-    weight_campus_switch: int = 6
-    weight_preference: int = 4
+    weight_subject_repeat: int = 10
+    weight_campus_switch: int = 5
+    weight_preference: int = 5
     weight_late_session: int = 3
     weight_seat_waste: int = 1
     late_after: int = 17 * 60  # sessions ending after this are "late"

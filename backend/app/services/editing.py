@@ -126,6 +126,8 @@ class Editor:
                 taken.add(pick.id)
                 chosen[(faculty_id, room_id)] = pick
             is_current = (day, to_clock(start)) == current
+            if not is_current:
+                reasons = self._busy(day, start, end, class_ids, people, rest) or reasons
             moved = self._rebuild(lanes, chosen, day, block) if not reasons else []
             if moved and not is_current:
                 report = validate_schedule(
@@ -138,7 +140,6 @@ class Editor:
                 "day": day,
                 "start_time": to_clock(start),
                 "end_time": to_clock(end),
-                "first_period_end": to_clock(block[0][1]),
                 "is_current": is_current,
                 "allowed": not reasons,
                 "reasons": self._short(reasons),
@@ -167,9 +168,27 @@ class Editor:
             "sections": sorted({r["class_name"] for r in moving}),
             "faculty": sorted({r["faculty_name"] for r in moving}),
             "periods": length,
+            "grid": [
+                {"start_time": to_clock(s), "end_time": to_clock(e)}
+                for s, e in sorted({
+                    (slot["start_minute"], slot["end_minute"]) for c in class_ids for slot in self.grids[c]
+                })
+            ],
             "options": result,
             "rooms": room_choices,
         }
+
+    def _busy(self, day, start, end, class_ids, people, rest) -> list[str]:
+        """The plainest reason first: someone already has a class then."""
+        found = []
+        for r in [*rest, *self.external]:
+            if r["day"] != day or to_minutes(r["start_time"]) >= end or to_minutes(r["end_time"]) <= start:
+                continue
+            if r["class_id"] in class_ids:
+                found.append(f"{r['class_name']} has {r['subject_code']}")
+            if r["faculty_id"] in people:
+                found.append(f"{r['faculty_name']} teaches {r['class_name']}")
+        return found
 
     def _baseline(self, related, moving, external) -> set[str]:
         """Problems that exist already are not blamed on the move."""

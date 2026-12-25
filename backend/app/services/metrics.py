@@ -23,6 +23,27 @@ def sessions_of(rows: list[dict]) -> list[list[dict]]:
     return [sorted(g, key=lambda r: to_minutes(r["start_time"])) for g in groups.values()]
 
 
+def count_late(sessions: list[list[dict]], late_after: int) -> int:
+    """Late classes, where parallel electives and joint classes count as the one event they are."""
+    parent: dict = {}
+
+    def find(x):
+        while parent.setdefault(x, x) != x:
+            x = parent[x]
+        return x
+
+    for session in sessions:
+        first = session[0]
+        if to_minutes(session[-1]["end_time"]) <= late_after:
+            continue
+        when = (first["day"], first["start_time"])
+        choice = first.get("elective_basket") or first["subject_id"]
+        parent[find(("section", first["class_id"], choice, *when))] = find(
+            ("faculty", first["faculty_id"], *when)
+        )
+    return len({find(x) for x in list(parent)})
+
+
 def score_rows(rows: list[dict], rules: Rules, grids: dict[int, list[dict]], preferred: dict,
                rooms_map: dict, headcounts: dict) -> dict:
     """Soft-constraint counts for the rows. `grids` maps section id to its weekly periods."""
@@ -37,7 +58,9 @@ def score_rows(rows: list[dict], rules: Rules, grids: dict[int, list[dict]], pre
 
     seats = students = 0
     seen_joint = set()
-    for session in sessions_of(rows):
+    sessions = sessions_of(rows)
+    counts["late_sessions"] = count_late(sessions, rules.late_after)
+    for session in sessions:
         first, last = session[0], session[-1]
         start, end = to_minutes(first["start_time"]), to_minutes(last["end_time"])
         day = DAYS.index(first["day"])
@@ -68,8 +91,6 @@ def score_rows(rows: list[dict], rules: Rules, grids: dict[int, list[dict]], pre
                 counts["seat_waste"] += Problem.seat_waste(
                     SimpleNamespace(room_classes=[room]), SimpleNamespace(headcount=count), 0
                 )
-            if end > rules.late_after:
-                counts["late_sessions"] += 1
             windows = preferred.get(first["faculty_id"])
             if windows and not any(d == day and s <= start and end <= e for d, s, e in windows):
                 counts["outside_preference"] += 1

@@ -67,7 +67,7 @@ def make(size: str = "medium", seed: int = 7, room_slack: float = 1.35) -> dict[
                 return f["employee_id"]
         n = 1 + sum(f["department"] == department for f in faculty)
         f = {
-            "employee_id": f"{code}{n:02d}", "name": f"Faculty {code}-{n:02d}",
+            "employee_id": f"{code}{n:02d}", "name": f"Prof. {code}-{n:02d}",
             "email": f"{code.lower()}{n:02d}@example.edu", "department": department,
             "max_periods_per_day": 5, "max_periods_per_week": 18, "_load": need, "_courses": 1,
         }

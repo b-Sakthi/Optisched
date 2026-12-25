@@ -221,13 +221,36 @@ class PublishingTests(Small):
         self.assertEqual(latest("Sec B")["title"], "CSE")
         self.assertEqual(self.db.query(PublishedTimetable).filter_by(is_active=True).count(), 1)
 
+    def test_publishing_with_an_earlier_start_date_counts_earlier_classes(self):
+        self.load_small()
+        result = self.make(scope="university")
+        start = date.today() - timedelta(days=28)
+        body = {"title": "T", "scope": "university", "schedule": result["schedule"],
+                "effective_from": start.isoformat()}
+        self.assertEqual(self.client.post("/api/timetable/publish", json=body).status_code, 201)
+        room = result["schedule"][0]["room_id"]
+        history = self.client.get(
+            f"/api/reports/room-history?room_id={room}&start={start.isoformat()}"
+        ).json()
+        weekly = {(r["day"], r["start_time"]) for r in result["schedule"] if r["room_id"] == room}
+        self.assertGreaterEqual(history["classes_held"], 4 * len(weekly))
+
+    def test_published_timetable_can_be_corrected_through_a_copy(self):
+        self.load_small()
+        self.publish(self.make(scope="university"))
+        copy = self.client.post("/api/timetable/drafts/from-live").json()
+        self.assertTrue(copy["validation"]["is_valid"])
+        self.publish(copy, "Corrected")
+        self.assertEqual(self.client.get("/api/timetable/live").json()["title"], "Corrected")
+        self.assertEqual(self.db.query(PublishedTimetable).filter_by(is_active=True).count(), 1)
+
     def test_a_clash_with_another_section_blocks_publishing(self):
         self.load_small()
         self.publish(self.make(scope="department", department="CSE"))
         taken = self.client.get("/api/timetable/live").json()["schedule"]
         cc = self.make(scope="class", class_id=self.id_of["Sec C"])
         mine = next(r for r in cc["schedule"] if r["subject_code"] == "CN")
-        other = next(r for r in taken if r["subject_code"] == "CN")
+        other = next(r for r in taken if r["subject_code"] == "CN" and r["class_name"] != "Sec C")
         mine.update({k: other[k] for k in ("day", "start_time", "end_time")})
         self.assertIn("faculty clash", self.publish(cc, expect=400)["detail"])
 

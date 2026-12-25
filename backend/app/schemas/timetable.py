@@ -1,5 +1,6 @@
 """Request schemas for timing grids and timetable generation."""
 
+from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -65,6 +66,8 @@ class TimetableGenerateRequest(BaseModel):
 
 class TimetablePublishRequest(BaseModel):
     title: str
+    # First day this version counts as in force. Used by the room history.
+    effective_from: date | None = None
     scope: Scope = "class"
     class_id: int | None = None
     department: str | None = None

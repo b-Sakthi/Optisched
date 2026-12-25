@@ -1,6 +1,6 @@
 "use client";
 
-import { Download, History, Printer, Send, Sparkles, Trash2 } from "lucide-react";
+import { Download, History, Pencil, Printer, Send, Sparkles, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { ClassDetails, MovePanel } from "@/components/admin/ClassPanel";
 import { GeneratePanel } from "@/components/admin/GeneratePanel";
@@ -9,7 +9,7 @@ import { Btn, controlClass, DataTable, Empty, Field, Modal, Notice, Panel, Stat,
 import { api, downloadFile } from "@/lib/api";
 import { friendlyDate, type Session } from "@/lib/timetable";
 import type {
-  DraftSummary, LiveTimetable, PublishedTimetable, Quality, Section, TimetableDocument, ValidationReport,
+  DraftSummary, LiveTimetable, PublishedTimetable, Quality, Section, Term, TimetableDocument, ValidationReport,
 } from "@/lib/types";
 
 type Message = { tone: "success" | "error" | "warning"; text: string } | null;
@@ -84,7 +84,18 @@ export function TimetableWorkspace({ onOpenData }: { onOpenData: () => void }) {
     }
   }
 
-  async function publish(title: string) {
+  async function editCopy() {
+    setBusy(true);
+    try {
+      setDraft(await api<TimetableDocument>("/api/timetable/drafts/from-live", { method: "POST" }));
+      setMessage({ tone: "success", text: "This is an editable copy. Select a class to move it, then publish." });
+    } catch (e) {
+      fail(e);
+    }
+    setBusy(false);
+  }
+
+  async function publish(title: string, effectiveFrom: string) {
     if (!draft) return;
     setBusy(true);
     try {
@@ -92,6 +103,7 @@ export function TimetableWorkspace({ onOpenData }: { onOpenData: () => void }) {
         method: "POST",
         body: {
           title,
+          effective_from: effectiveFrom || null,
           scope: draft.scope,
           class_id: draft.class_id ?? null,
           department: draft.department ?? null,
@@ -156,7 +168,7 @@ export function TimetableWorkspace({ onOpenData }: { onOpenData: () => void }) {
               <p className="mt-0.5 text-sm text-slate-600">
                 {draft
                   ? `Draft${draft.edited ? ", changed by hand" : ""}. Only administrators can see it until you publish.`
-                  : `In force since ${friendlyDate(live?.published_at)}. Generate a new one to make changes.`}
+                  : `In force since ${friendlyDate(live?.published_at)}. Faculty and students see this version.`}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -164,6 +176,9 @@ export function TimetableWorkspace({ onOpenData }: { onOpenData: () => void }) {
               <Btn icon={Sparkles} onClick={() => setGenerating(true)} tone={draft ? "secondary" : "primary"}>
                 Generate new
               </Btn>
+              {!draft && (
+                <Btn icon={Pencil} busy={busy} onClick={() => void editCopy()}>Make corrections</Btn>
+              )}
               {draft && (
                 <Btn tone="publish" icon={Send} disabled={draft.validation?.is_valid === false} onClick={() => setPublishOpen(true)}>
                   Publish
@@ -231,8 +246,9 @@ export function TimetableWorkspace({ onOpenData }: { onOpenData: () => void }) {
         open={publishOpen}
         busy={busy}
         document={draft}
+        first={!live?.schedule.length}
         onClose={() => setPublishOpen(false)}
-        onPublish={(title) => void publish(title)}
+        onPublish={(title, from) => void publish(title, from)}
       />
       <Modal open={historyOpen} onClose={() => setHistoryOpen(false)} title="Drafts and versions" wide>
         <HistoryList
@@ -295,30 +311,48 @@ function QualityStrip({ document, quality }: { document: TimetableDocument; qual
   );
 }
 
-function PublishDialog({ open, busy, document, onClose, onPublish }: {
+function PublishDialog({ open, busy, document, first, onClose, onPublish }: {
   open: boolean;
   busy: boolean;
   document: TimetableDocument | null;
+  first: boolean;
   onClose: () => void;
-  onPublish: (title: string) => void;
+  onPublish: (title: string, effectiveFrom: string) => void;
 }) {
   const [title, setTitle] = useState(document?.title ?? "");
+  const [from, setFrom] = useState(() => new Date().toLocaleDateString("en-CA"));
+
+  // The first timetable of a running term normally applies from the first day of that term.
+  useEffect(() => {
+    if (!open || !first) return;
+    api<Term[]>("/api/terms")
+      .then((terms) => {
+        const current = terms.find((t) => t.is_current);
+        if (current) setFrom(current.start_date);
+      })
+      .catch(() => null);
+  }, [open, first]);
+
   const gaps = document?.validation?.curriculum_gaps ?? [];
   return (
     <Modal open={open} onClose={onClose} title="Publish this timetable">
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          onPublish(title);
+          onPublish(title, from);
         }}
         className="space-y-4"
       >
         <p className="text-sm text-slate-700">
-          It replaces the current timetable of {document?.sections_scheduled} section(s). Earlier versions stay in
-          the history and can be restored.
+          {first
+            ? "Faculty and students see it as soon as you publish."
+            : `It replaces the current timetable of ${document?.sections_scheduled} section(s). Earlier versions stay in the history and can be restored.`}
         </p>
         <Field label="Title">
           {(id) => <input id={id} required maxLength={200} className={controlClass} value={title} onChange={(e) => setTitle(e.target.value)} />}
+        </Field>
+        <Field label="Classes count from" hint="Room history starts counting on this date.">
+          {(id) => <input id={id} type="date" required className={controlClass} value={from} onChange={(e) => setFrom(e.target.value)} />}
         </Field>
         {gaps.length > 0 && (
           <Notice tone="warning">Some courses do not have all their weekly periods: {gaps.slice(0, 3).join("; ")}.</Notice>

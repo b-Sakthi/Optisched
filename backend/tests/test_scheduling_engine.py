@@ -306,10 +306,14 @@ class AlgorithmTests(DatabaseTest):
                 self.assertEqual((state.hard, state.soft), (full["hard_violations"], full["soft_penalty"]))
 
     def test_manual_edit_score_matches_solver_score(self):
-        result = self.generate(seconds=3, algorithm="hybrid")
-        response = self.client.post("/api/timetable/check", json={"schedule": result["schedule"]}).json()
-        self.assertTrue(response["validation"]["is_valid"])
-        self.assertEqual(response["quality"]["soft_penalty"], result["quality"]["soft_penalty"])
+        for algorithm in ("greedy", "annealing", "hybrid"):  # greedy uses many late periods
+            result = self.generate(seconds=2, algorithm=algorithm)
+            response = self.client.post(
+                "/api/timetable/check", json={"schedule": result["schedule"]}
+            ).json()
+            self.assertTrue(response["validation"]["is_valid"])
+            self.assertEqual(response["quality"]["soft"], result["quality"]["soft"])
+            self.assertEqual(response["quality"]["soft_penalty"], result["quality"]["soft_penalty"])
 
 
 if __name__ == "__main__":

@@ -96,7 +96,6 @@ export type MoveOption = {
   day: string;
   start_time: string;
   end_time: string;
-  first_period_end: string;
   is_current: boolean;
   allowed: boolean;
   reasons: string[];
@@ -110,6 +109,7 @@ export type MoveOptions = {
   sections: string[];
   faculty: string[];
   periods: number;
+  grid: { start_time: string; end_time: string }[];
   options: MoveOption[];
   rooms: { id: number; name: string; capacity: number; campus: string | null; is_current: boolean }[];
 };

@@ -184,6 +184,32 @@ def list_drafts(db: Session = Depends(get_db), _: dict = Depends(require_admin))
     ]
 
 
+@router.post("/api/timetable/drafts/from-live", status_code=201)
+def draft_from_live(db: Session = Depends(get_db), current_user: dict = Depends(require_admin)):
+    """An editable copy of everything that is published, for small corrections."""
+    rows = chronological([entry_to_dict(e) for e in effective_entries(db)])
+    if not rows:
+        raise HTTPException(404, detail="Nothing has been published yet.")
+    editor = Editor(db, rows)
+    payload = {
+        "status": "success", "scope": "university", "class_id": None, "department": None,
+        "semester": None, "solver_status": "feasible", "algorithm": "manual",
+        "algorithm_name": "Copy of the published timetable",
+        "working_hours": f"{min(r['start_time'] for r in rows)}-{max(r['end_time'] for r in rows)}",
+        "sections_scheduled": len({r["class_id"] for r in rows}),
+        "weekly_sessions_scheduled": len(rows), "schedule": rows,
+        "validation": editor.report(rows), "quality": editor.score(rows),
+        "notes": ["Copied from the published timetable."],
+    }
+    draft = TimetableDraft(
+        title="Published timetable, corrected", payload=payload,
+        created_by=current_user.get("user_id"),
+    )
+    db.add(draft)
+    db.commit()
+    return {**payload, "draft_id": draft.id, "title": draft.title}
+
+
 @router.get("/api/timetable/drafts/{draft_id}")
 def get_draft(draft_id: int, db: Session = Depends(get_db), _: dict = Depends(require_admin)):
     draft = _draft(db, draft_id)
@@ -257,7 +283,7 @@ def publish_timetable(
 
     term = db.query(AcademicTerm).filter(AcademicTerm.is_current.is_(True)).first()
     today = date.today()
-    effective = max(today, term.start_date) if term else today
+    effective = request.effective_from or (max(today, term.start_date) if term else today)
 
     same_target = (
         db.query(PublishedTimetable)

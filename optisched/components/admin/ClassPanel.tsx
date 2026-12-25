@@ -124,7 +124,7 @@ export function MovePanel({ schedule, session, onDone, onCancel }: {
             <WeekGrid
               rows={[]}
               view="section"
-              periods={data.options.map((o) => ({ start_time: o.start_time, end_time: o.first_period_end }))}
+              periods={data.grid}
               days={[...new Set(data.options.map((o) => o.day))]}
               moveOptions={data.options}
               onMove={(o) => void move(o.day, o.start_time)}
