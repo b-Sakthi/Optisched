@@ -242,7 +242,7 @@ class ValidatorTests(DatabaseTest):
 
         self.assertIn("without a break", messages(*(row(f"{h:02d}:00") for h in (8, 9, 10, 11))))
         self.assertIn("the limit is 3", messages(*(row(f"{h:02d}:00") for h in (8, 9, 12, 13))))
-        self.assertIn("9.9-hour day", messages(row("08:00"), row("17:00")))
+        self.assertIn("day of 9.9 hours", messages(row("08:00"), row("17:00")))
         self.assertIn("minutes to go from Central", messages(row("08:00", "C1"), row("09:00", "Q1")))
         self.assertEqual("", messages(row("08:00", "C1"), row("10:00", "Q1")))
 

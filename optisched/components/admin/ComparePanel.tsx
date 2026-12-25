@@ -206,9 +206,12 @@ function Convergence({ result }: { result: Result }) {
   if (series.length < 2) return null;
   const W = 820, H = 300, L = 54, R = 170, T = 16, B = 36;
   const maxT = Math.max(...series.map((s) => s.end));
-  // Start the scale at the greedy level so early, very poor solutions do not flatten the chart
+  // Scale to the results, not to the very poor first solutions, which would flatten the chart
   const greedy = result.runs.find((r) => r.algorithm === "greedy")?.soft_penalty;
-  const top = Math.max(1, greedy ?? Math.max(...series.map((s) => s.points[0][1])));
+  const highest = Math.max(1, greedy ?? 0, ...series.map((s) => s.points[s.points.length - 1][1]));
+  const magnitude = 10 ** Math.floor(Math.log10(highest / 4));
+  const step = [1, 2, 2.5, 5, 10].map((f) => f * magnitude).find((v) => v * 4 >= highest) ?? highest / 4;
+  const top = step * 4;
   const x = (t: number) => L + ((W - L - R) * t) / maxT;
   const y = (v: number) => T + (H - T - B) * (1 - Math.min(v, top) / top);
   const labels = series
@@ -220,7 +223,7 @@ function Convergence({ result }: { result: Result }) {
     const above = done[done.length - 1]?.at ?? -Infinity;
     return [...done, { ...s, at: Math.max(y(s.last), above + 16) }];
   }, []);
-  const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => Math.round(top * f));
+  const ticks = [0, 1, 2, 3, 4].map((n) => n * step);
   return (
     <figure className="border-t border-slate-200 p-5">
       <figcaption className="mb-2 text-sm font-medium text-slate-900">How quickly each method improves (first run)</figcaption>
@@ -233,7 +236,7 @@ function Convergence({ result }: { result: Result }) {
             </g>
           ))}
           {[0, 0.5, 1].map((f) => (
-            <text key={f} x={x(maxT * f)} y={H - 12} textAnchor={f === 1 ? "end" : f ? "middle" : "start"} fontSize="12" fill="currentColor">{(maxT * f).toFixed(0)} s</text>
+            <text key={f} x={x(maxT * f)} y={H - 12} textAnchor={f === 1 ? "end" : f ? "middle" : "start"} fontSize="12" fill="currentColor">{Math.round(maxT * f * 10) / 10} s</text>
           ))}
           {placed.map((s) => {
             const path = s.points.map(([t, v], i) => (i ? `H${x(t).toFixed(1)}V${y(v).toFixed(1)}` : `M${x(t).toFixed(1)},${y(v).toFixed(1)}`)).join("") + `H${x(s.end).toFixed(1)}`;
@@ -246,7 +249,7 @@ function Convergence({ result }: { result: Result }) {
           })}
         </svg>
       </div>
-      <p className="mt-1 text-xs text-slate-600">Penalty of the best conflict-free timetable so far. Values above {top} are cut off.</p>
+      <p className="mt-1 text-xs text-slate-600">Penalty of the best conflict-free timetable so far. Early values above {top} are cut off.</p>
     </figure>
   );
 }

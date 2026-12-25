@@ -406,6 +406,7 @@ def live_timetable(
         "version": newest.version if newest else None,
         "title": newest.title if newest else None,
         "published_at": newest.created_at.isoformat() if newest else None,
+        "effective_from": newest.effective_from.isoformat() if newest and newest.effective_from else None,
     }
 
 

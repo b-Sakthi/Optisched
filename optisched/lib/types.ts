@@ -127,6 +127,7 @@ export type LiveTimetable = {
   version: number | null;
   title: string | null;
   published_at: string | null;
+  effective_from?: string | null;
 };
 
 export type Term = {

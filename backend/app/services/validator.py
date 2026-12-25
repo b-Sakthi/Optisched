@@ -72,7 +72,7 @@ def validate_schedule(
         for a, b in _overlaps(rows):
             if relevant(a, b) and not _same_joint_class(a, b):
                 faculty_clashes.append(
-                    f"Faculty {a['faculty_name']} double-booked on {a['day']} between "
+                    f"{a['faculty_name']} double-booked on {a['day']} between "
                     f"{a['start_time']}–{a['end_time']} and {b['start_time']}–{b['end_time']}"
                 )
     for rows in _group(everything, "room_id").values():
@@ -125,7 +125,7 @@ def validate_schedule(
         if faculty_subjects_map and row["subject_id"] in faculty_subjects_map:
             if row["faculty_id"] not in faculty_subjects_map[row["subject_id"]]:
                 eligibility.append(
-                    f"Faculty {row['faculty_name']} is not qualified for subject {row['subject_code']}"
+                    f"{row['faculty_name']} is not qualified for subject {row['subject_code']}"
                 )
 
         room = rooms_map.get(row["room_id"])
@@ -145,7 +145,7 @@ def validate_schedule(
                 to_minutes(row["end_time"]), end
             ):
                 faculty_clashes.append(
-                    f"Faculty {row['faculty_name']} scheduled during unavailable block on "
+                    f"{row['faculty_name']} scheduled during unavailable block on "
                     f"{row['day']} ({row['start_time']}–{row['end_time']})"
                 )
 
@@ -190,12 +190,12 @@ def _rule_violations(schedule_rows, everything, faculty_map, rooms_map, rules: R
     for kind, name_key, groups in people:
         for person_id, rows in groups.items():
             for day, items in daily(rows):
-                name = f"{kind} {items[0][name_key]}"
+                name = items[0][name_key]
                 times = sorted({(to_minutes(r["start_time"]), to_minutes(r["end_time"])) for r in items})
                 span = max(e for _, e in times) - times[0][0]
                 if rules.max_day_span_minutes and span > rules.max_day_span_minutes:
                     found.append(
-                        f"{name} has a {span / 60:.1f}-hour day on {day}; the limit is "
+                        f"{name} has a day of {span / 60:.1f} hours on {day}; the limit is "
                         f"{rules.max_day_span_minutes / 60:g} hours"
                     )
                 if rules.campus_travel_minutes:

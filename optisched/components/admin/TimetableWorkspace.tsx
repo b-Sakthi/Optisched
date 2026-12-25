@@ -168,7 +168,7 @@ export function TimetableWorkspace({ onOpenData }: { onOpenData: () => void }) {
               <p className="mt-0.5 text-sm text-slate-600">
                 {draft
                   ? `Draft${draft.edited ? ", changed by hand" : ""}. Only administrators can see it until you publish.`
-                  : `In force since ${friendlyDate(live?.published_at)}. Faculty and students see this version.`}
+                  : `In force since ${friendlyDate(live?.effective_from ?? live?.published_at)}. Faculty and students see this version.`}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">

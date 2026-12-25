@@ -89,7 +89,7 @@ function GridBody({ times, weekDays, sessions, view, onSelect, selectedKey, move
       if (moveOptions) {
         const option = moveOptions.find((o) => o.day === day && o.start_time === time.start);
         return (
-          <td key={day} className="h-[74px] border-l border-t border-slate-200 p-1 align-top">
+          <td key={day} className="h-[74px] print:h-14 border-l border-t border-slate-200 p-1 align-top">
             {option && <MoveCell option={option} onMove={onMove} />}
           </td>
         );
@@ -103,7 +103,7 @@ function GridBody({ times, weekDays, sessions, view, onSelect, selectedKey, move
         span += times[i - 1].gapAfter >= 10 ? 2 : 1; // the break row in between is spanned too
       }
       return (
-        <td key={day} rowSpan={span} className="h-[74px] border-l border-t border-slate-200 p-1 align-top">
+        <td key={day} rowSpan={span} className="h-[74px] print:h-14 border-l border-t border-slate-200 p-1 align-top">
           <div className="flex h-full flex-col gap-1">
             {here.map((s) => (
               <SessionCard key={s.id} session={s} view={view} onSelect={onSelect} selected={s.sessionKey === selectedKey} />
@@ -175,8 +175,8 @@ function SessionCard({ session, view, onSelect, selected }: {
         {session.basket && <Layers className="h-3.5 w-3.5 shrink-0" aria-label="Elective" />}
       </span>
       <span className="line-clamp-2 text-xs text-slate-700" title={session.subject}>{session.subject}</span>
-      <span className="block truncate text-xs text-slate-600" title={`${second} · ${third}`}>
-        {second} · <span className="font-medium text-slate-800">{third}</span>
+      <span className="block text-xs text-slate-600">
+        {second} · <span className="inline-block font-medium text-slate-800">{third}</span>
       </span>
     </Tag>
   );

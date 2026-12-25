@@ -32,7 +32,7 @@ from app.models import (
     PublishedTimetable,
     PublishedTimetableEntry,
 )
-from app.core.auth import get_current_user, require_admin
+from app.core.auth import get_current_user, require_admin, require_faculty_or_admin
 from app.core.security import (
     hash_password,
     MIN_PASSWORD_LENGTH,
@@ -230,8 +230,10 @@ app.add_middleware(
     expose_headers=["Content-Disposition"],
 )
 
-# Everything except health checks and sign-in requires a signed-in user.
+# Everything except health checks and sign-in requires a signed-in user. Personal details of
+# faculty are for staff only.
 api = APIRouter(dependencies=[Depends(get_current_user)])
+staff = APIRouter(dependencies=[Depends(require_faculty_or_admin)])
 admin = APIRouter(dependencies=[Depends(require_admin)])
 
 
@@ -454,7 +456,7 @@ def get_system_status(db: Session = Depends(get_db)):
 
 
 # -------------------- Faculty APIs --------------------
-@api.get("/api/faculty")
+@staff.get("/api/faculty")
 def list_faculty(db: Session = Depends(get_db)):
     faculty_members = db.query(Faculty).order_by(Faculty.name).all()
 
@@ -495,7 +497,7 @@ def list_faculty(db: Session = Depends(get_db)):
     ]
 
 
-@api.get("/api/faculty/{faculty_id}")
+@staff.get("/api/faculty/{faculty_id}")
 def get_faculty(faculty_id: int, db: Session = Depends(get_db)):
     fac = db.query(Faculty).filter(Faculty.id == faculty_id).first()
     if not fac:
@@ -745,7 +747,7 @@ def remove_faculty_qualification(
 
 
 # -------------------- Academic Data Overview --------------------
-@api.get("/api/academic-data/overview")
+@staff.get("/api/academic-data/overview")
 def get_academic_data_overview(db: Session = Depends(get_db)):
     sections = db.query(ClassSection).all()
     subjects = db.query(Subject).all()
@@ -1447,7 +1449,7 @@ def create_course_offering(
     }
 
 
-@api.get("/api/course-offerings")
+@staff.get("/api/course-offerings")
 def list_course_offerings(db: Session = Depends(get_db)):
     offerings = db.query(CourseOffering).order_by(
         CourseOffering.class_id, CourseOffering.subject_id,
@@ -1480,7 +1482,7 @@ def list_course_offerings(db: Session = Depends(get_db)):
     ]
 
 
-@api.get("/api/course-offerings/{offering_id}")
+@staff.get("/api/course-offerings/{offering_id}")
 def get_course_offering(offering_id: int, db: Session = Depends(get_db)):
     off = db.query(CourseOffering).filter(CourseOffering.id == offering_id).first()
     if not off:
@@ -1831,7 +1833,7 @@ def delete_timetable_configuration(
 
 
 # -------------------- Faculty-Subjects API --------------------
-@api.get("/api/faculty-subjects")
+@staff.get("/api/faculty-subjects")
 def list_faculty_subjects(db: Session = Depends(get_db)):
     mappings = db.query(FacultySubject).all()
     faculty_map = {f.id: f for f in db.query(Faculty).all()}
@@ -1934,7 +1936,7 @@ def delete_faculty_subject_by_id(
 
 
 # -------------------- Faculty Availability APIs --------------------
-@api.get("/api/faculty-availability")
+@staff.get("/api/faculty-availability")
 def list_faculty_availability(
     faculty_id: int | None = None,
     db: Session = Depends(get_db),
@@ -1968,7 +1970,7 @@ def list_faculty_availability(
     return result
 
 
-@api.get("/api/faculty/{faculty_id}/availability")
+@staff.get("/api/faculty/{faculty_id}/availability")
 def get_faculty_availability(
     faculty_id: int,
     db: Session = Depends(get_db),
@@ -2565,6 +2567,7 @@ def clear_academic_data(body: ClearRequest, db: Session = Depends(get_db)):
 # -------------------- Routers --------------------
 app.include_router(session.public)
 app.include_router(admin)
+app.include_router(staff)
 app.include_router(api)
 for module in (session, timetables, reports):
     app.include_router(module.router, dependencies=[Depends(get_current_user)])
