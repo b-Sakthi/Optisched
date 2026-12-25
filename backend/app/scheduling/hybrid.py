@@ -10,7 +10,7 @@ Pseudocode
         place e at t; push out the sessions that now clash with it
         memory[pushed session, its old time] += 1      # do not repeat the same fight
         if stuck: hand the rest to CP-SAT as a pure feasibility problem
-    # Phase 2: annealing polish (half of the remaining time, started at a low temperature)
+    # Phase 2: annealing polish (a quarter of the remaining time, started at a low temperature)
     S <- best timetable found by simulated annealing from S
     # Phase 3: large neighbourhood search (one CP-SAT piece per CPU core at a time)
     while time remains:
@@ -18,6 +18,7 @@ Pseudocode
         S' <- CP-SAT solution for N with everything else fixed
         if S' is legal and cost(S') <= cost(S): S <- S'
         grow N when CP-SAT proves optimality quickly, shrink it when CP-SAT runs out of time
+        allow more time per piece when many pieces in a row bring no improvement
 
 Why it is efficient: repair works only on the sessions that are in conflict, so a legal
 timetable appears early; annealing makes many cheap improvements; and CP-SAT is only asked to
@@ -41,10 +42,12 @@ from app.scheduling.evaluate import State
 from app.scheduling.problem import Problem
 
 OPERATORS = ("person", "day", "pair", "random")
-START_SIZE = 16  # sessions in one neighbourhood; adapts during the search
+START_SIZE = 10  # sessions in one neighbourhood; adapts during the search
 MAX_SIZE = 80
-PIECE_SECONDS = 1.0  # longest time spent on one neighbourhood
-POLISH_SHARE = 0.5  # part of the time budget used for the annealing polish
+PIECE_SECONDS = 0.25  # time limit for one neighbourhood at the start
+LONGEST_PIECE = 2.0  # the limit grows up to this when improvements become rare
+PATIENCE = 30  # neighbourhoods without improvement before the limit grows
+POLISH_SHARE = 0.25  # part of the time budget used for the annealing polish
 HEAT = 8.0  # start temperature of the polish; low, because the start is already good
 
 
@@ -269,6 +272,7 @@ class Hybrid:
         n = len(self.p.events)
         size = {name: float(START_SIZE) for name in OPERATORS}
         value = {name: 50.0 for name in OPERATORS}  # expected gain per second
+        limit, idle = PIECE_SECONDS, 0
         running: dict = {}
         with ThreadPoolExecutor(max_workers=WORKERS) as pool:
             while True:
@@ -287,7 +291,7 @@ class Hybrid:
                         continue
                     task = pool.submit(
                         self._solve_piece, list(state.assignment), free,
-                        min(left, PIECE_SECONDS), self.rng.randrange(1 << 30),
+                        min(left, limit), self.rng.randrange(1 << 30),
                     )
                     running[task] = (operator, free, people)
                 if not running:
@@ -301,7 +305,10 @@ class Hybrid:
                     self.iterations += 1
                     gained = self._apply(state, found) if found else 0
                     value[operator] = 0.8 * value[operator] + 0.2 * gained / max(spent, 0.02)
-                    if optimal and spent < 0.5 * PIECE_SECONDS:
+                    idle = 0 if gained else idle + 1
+                    if idle >= PATIENCE:
+                        limit, idle = min(LONGEST_PIECE, limit * 1.5), 0
+                    if optimal and spent < 0.5 * limit:
                         size[operator] = min(n, MAX_SIZE, size[operator] + (0.5 if gained else 1.5))
                     elif not optimal:
                         size[operator] = max(8, size[operator] * 0.85)

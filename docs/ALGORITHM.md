@@ -30,26 +30,28 @@ if S breaks a hard rule:                                   # 1. repair
         place e at t and push out what now clashes
         memory[pushed session, its old time] += 1          # do not repeat the same fight
     if time for repair is over: complete with a CP-SAT feasibility model
-S <- annealing from S at low temperature                   # 2. polish, half of the time left
+S <- annealing from S at low temperature                   # 2. polish, a quarter of the time left
 while time remains:                                        # 3. improve
     operator <- person, day, pair or random, by recent gain per second
     N <- sessions around an expensive person-day, chosen by the operator
     S' <- CP-SAT solution for N, everything else fixed     # one piece per CPU core
     if S' is legal and cost(S') <= cost(S): S <- S'
     grow N if CP-SAT proved optimality quickly, shrink it if CP-SAT ran out of time
+    after 30 pieces without improvement: allow 1.5 times more time per piece
 return S
 ```
 
 | Parameter | Value | Meaning |
 |---|---|---|
 | Time limit | set by the user | The only stopping condition besides a proven optimum, penalty 0, or the Stop button |
-| `POLISH_SHARE` | 0.5 | Share of the remaining time for step 2 |
+| `POLISH_SHARE` | 0.25 | Share of the remaining time for step 2 |
 | `HEAT` | 8 | Start temperature of step 2; low, because the start is already good |
-| `START_SIZE`, `MAX_SIZE` | 16, 80 | Sessions in one piece |
-| `PIECE_SECONDS` | 1.0 | Longest time for one piece |
+| `START_SIZE`, `MAX_SIZE` | 10, 80 | Sessions in one piece |
+| `PIECE_SECONDS`, `LONGEST_PIECE` | 0.25 s, 2 s | Time limit of one piece at the start, and the most it grows to |
+| `PATIENCE` | 30 | Pieces without improvement before the limit grows |
 | Repair share | 35 %, at most 20 s | Longest time for step 1 |
 
-These values were chosen on the demo university (data seed 7). The experiments use other universities.
+These values were chosen on generated universities with data seeds 7, 8 and 9. The experiments use others.
 
 **Automatic**, the default in the app, uses CP-SAT alone up to 45 sessions, where it can often prove the optimum, and the hybrid above that.
 

@@ -3,8 +3,8 @@
     python -m scripts.benchmark --out ../docs/results                  full experiment
     python -m scripts.benchmark --instances small --seconds 5 --runs 2 --out /tmp/quick
 
-Run r of an instance uses its own generated university (data seed 100 + r) and random seed r.
-The methods were tuned on data seed 7 only, so no university here was seen before. All methods
+Run r of an instance uses its own generated university (data seed 200 + r) and random seed r.
+The methods were tuned on data seeds 7 to 9, so no university here was seen before. All methods
 get the same university, rules, scoring, time limit and machine, one after the other, so
 results can be compared pairwise. Every finished timetable is checked by the independent
 validator and scored again from its rows; a difference stops the experiment.
@@ -246,7 +246,9 @@ def markdown(summary: list[dict], sizes: dict, options, alone: list[dict]) -> st
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--instances", nargs="+", choices=INSTANCES, default=list(INSTANCES))
-    parser.add_argument("--methods", nargs="+", choices=NAMES, default=list(METHODS))
+    parser.add_argument("--methods", nargs="+", choices=METHODS, default=list(METHODS))
+    parser.add_argument("--parts-on", nargs="*", choices=INSTANCES, default=["medium", "tight"],
+                        help="instances on which parts of the hybrid are also switched off")
     parser.add_argument("--seconds", type=float, default=30)
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--skip-sections", action="store_true")
@@ -258,11 +260,12 @@ def main() -> None:
     for instance in options.instances:
         seen = []
         for run in range(1, options.runs + 1):
-            db = database(INSTANCES[instance](100 + run))
+            db = database(INSTANCES[instance](200 + run))
             built = build_problem(db, TimetableGenerateRequest(scope="university"))
             p = built.problem
             seen.append((len(built.sections), len(p.events)))
-            for method in options.methods:
+            extra = list(VARIANTS) if instance in options.parts_on else []
+            for method in [*options.methods, *extra]:
                 row, history = run_one(db, built, method, options.seconds, run)
                 runs.append({"instance": instance, "run": run, "sessions": len(p.events), **row})
                 histories[(instance, run, method)] = history
