@@ -1,5 +1,5 @@
 
-from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Index, Integer, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Index, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.session import Base
@@ -49,4 +49,25 @@ class CourseOffering(Base):
         Boolean,
         default=False,
         nullable=False,
+    )
+
+    # Consecutive periods per session, e.g. 2 for a double-period lab. NULL = use the rule.
+    session_length: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, default=None
+    )
+
+    # Offerings with the same key are one joint class: same faculty, time and room. Each
+    # section keeps its own subject code (e.g. EVS306 for one branch and EVS406 for another).
+    combined_group: Mapped[str | None] = mapped_column(
+        String(60), nullable=True, default=None, index=True
+    )
+
+    # Offerings with the same key run in parallel; each student attends one of them.
+    elective_basket: Mapped[str | None] = mapped_column(
+        String(60), nullable=True, default=None, index=True
+    )
+
+    # Students of this section taking the course, when it is not the whole section.
+    expected_students: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, default=None
     )

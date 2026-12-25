@@ -29,6 +29,9 @@ class Room(Base):
     building: Mapped[str | None] = mapped_column(
         String(100), nullable=True
     )
+    campus: Mapped[str | None] = mapped_column(
+        String(80), nullable=True, default=None
+    )
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, nullable=False
     )

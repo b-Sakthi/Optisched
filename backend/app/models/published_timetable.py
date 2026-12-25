@@ -1,5 +1,5 @@
-from datetime import datetime, timezone
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, JSON, String
+from datetime import date, datetime, timezone
+from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, Float, ForeignKey, Index, Integer, JSON, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.session import Base
@@ -29,6 +29,14 @@ class PublishedTimetable(Base):
     notes: Mapped[list | None] = mapped_column(JSON, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     published_by: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    term_id: Mapped[int | None] = mapped_column(
+        ForeignKey("academic_terms.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    # The dates this version was in force. Used to count classes that actually took place.
+    effective_from: Mapped[date | None] = mapped_column(Date, nullable=True)
+    effective_to: Mapped[date | None] = mapped_column(Date, nullable=True)
+    algorithm: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    quality: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, default=lambda: datetime.now(timezone.utc), nullable=False
     )
@@ -78,5 +86,10 @@ class PublishedTimetableEntry(Base):
     room_name: Mapped[str] = mapped_column(String(50), nullable=False)
     room_type: Mapped[str] = mapped_column(String(30), nullable=False)
     occurrence: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    campus: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    building: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    combined_group: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    elective_basket: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    session_key: Mapped[str | None] = mapped_column(String(60), nullable=True)
 
     timetable: Mapped[PublishedTimetable] = relationship("PublishedTimetable", back_populates="entries")

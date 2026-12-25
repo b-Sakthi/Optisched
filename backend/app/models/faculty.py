@@ -17,6 +17,12 @@ class Faculty(Base):
         String(255), unique=True, nullable=False
     )
     department: Mapped[str] = mapped_column(String(100), nullable=False)
+    max_periods_per_day: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, default=None
+    )
+    max_periods_per_week: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, default=None
+    )
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, nullable=False
     )

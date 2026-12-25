@@ -39,6 +39,10 @@ class ClassSection(Base):
     student_count: Mapped[int | None] = mapped_column(
         Integer, nullable=True, default=None
     )
+    # Home campus. Classes are kept in rooms on this campus when a suitable one exists.
+    campus: Mapped[str | None] = mapped_column(
+        String(80), nullable=True, default=None
+    )
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, nullable=False
     )
